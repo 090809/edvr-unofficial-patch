@@ -3802,6 +3802,42 @@ void testSession() {
         }
         resetPayloadFiles();
     }
+    // An update started without a game can replace the launcher only if the selection stays empty.
+    for (const bool selectDuringDownload : {true, false}) {
+        const std::wstring base = fresh(selectDuringDownload ? "sess-managed-late-game" : "sess-managed-launcher-only");
+        const std::wstring dir = settingsFor(base).launcherDir;
+        const std::wstring exe = P(dir, L"ed-up-launcher.exe");
+        const std::wstring pending = P(dir, L"pending-linux-update");
+        check(writeAll(exe, "the old launcher"), "prepare a managed launcher with no game selected");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(b));
+        serveRelease(&http, b);
+        Ui ui;
+        std::wstring game;
+        SessionEnv env = envFor(&ui, &http, base, true, exe);
+        env.managedLinuxLauncher = true;
+        env.selectedGameDir = [&]() { return game; };
+        LauncherSession session(env);
+        session.start();
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                  session.check().launcherNeedsUpdate,
+              "a managed launcher can offer an update before it knows the game folder");
+        session.beginUpdate();
+        if (selectDuringDownload) {
+            game = L"C:\\Elite";
+            session.selectedGameChanged();
+            check(ui.pump([&]() { return ui.closed != 0 ||
+                                         (!session.updating() && session.checkState() == CheckState::Available); }) &&
+                      ui.closed == 0 && readAll(exe) == "the old launcher" &&
+                      !fileExists(pending) && !fileExists(newLauncherPath(exe)),
+                  "discovering a game during the download rechecks before replacing the launcher");
+        } else {
+            check(ui.pump([&]() { return ui.closed == 1; }) && !fileExists(pending) &&
+                      readAll(exe) == readAll(P(b.dir, L"ed-up-launcher.exe")),
+                  "with no game selected a launcher-only update can restart without a pending patch");
+        }
+        resetPayloadFiles();
+    }
     // An adopted core payload can still need the EDHM download after self-update.
     {
         const Rel release = loadRel("relEdhmLauncher");

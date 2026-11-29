@@ -319,7 +319,7 @@ void LauncherSession::beginUpdate() {
             }
             post([this, updateScope]() {
                 if (cancel_) return;
-                if (checkChannel_ != channel_ || (!updateScope.empty() && updateScope != managedUpdateScope())) {
+                if (checkChannel_ != channel_ || updateScope != managedUpdateScope()) {
                     DeleteFileW(newLauncherPath(env_.selfExe).c_str());
                     updating_ = false;
                     beginCheck();
