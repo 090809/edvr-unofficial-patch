@@ -233,9 +233,12 @@ available through `gh run view $runId --log`.
 For a real release, merge and push the validated source to `main`, then make
 and push its exact version tag from a clean checkout. A pushed `v*` tag runs
 the same full validation and packaging at that tag; the workflow refuses a tag
-whose name is not a semantic version. After the run passes, copy the exact
-Windows package and Linux installer names from the same run's `ARTIFACTS`
-list. Use the highest listed attempt for each artifact type.
+whose name is not a semantic version. Once the tagged run lists an
+`edvr-packages-` artifact under `ARTIFACTS`, use the exact name from the highest
+listed attempt.
+The Windows job uploads it after validation and packaging. You can sign the
+manifests and create the draft while the Linux installers are pending or if
+their job fails.
 
 ```powershell
 git switch main
@@ -250,22 +253,15 @@ git push origin "v$version"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot push version tag' }
 gh run list --workflow release.yml --limit 10
 $runId = 'TAG_RUN_ID'
-gh run watch $runId --exit-status
-if ($LASTEXITCODE -ne 0) { throw 'Tagged build or packaging failed' }
 gh run view $runId
 $windowsArtifact = 'WINDOWS_PACKAGE_ARTIFACT_NAME'  # edvr-packages-<run-id>-<attempt>
-$linuxArtifact = 'LINUX_INSTALLER_ARTIFACT_NAME'    # edvr-linux-installers-<run-id>-<attempt>
 New-Item -ItemType Directory -Force -Path "edvr-artifacts/$runId" | Out-Null
 gh run download $runId -n $windowsArtifact -D "edvr-artifacts/$runId"
 if ($LASTEXITCODE -ne 0) { throw 'Package download failed' }
-gh run download $runId -n $linuxArtifact -D "edvr-artifacts/$runId"
-if ($LASTEXITCODE -ne 0) { throw 'Linux installer download failed' }
 Push-Location "edvr-artifacts/$runId"
 try {
     sha256sum -c SHA256SUMS
     if ($LASTEXITCODE -ne 0) { throw 'Package checksum verification failed' }
-    sha256sum -c SHA256SUMS-linux
-    if ($LASTEXITCODE -ne 0) { throw 'Linux installer checksum verification failed' }
 } finally { Pop-Location }
 ```
 
@@ -308,11 +304,9 @@ python tools/sign_manifest.py verify "edvr-artifacts/$runId"
 if ($LASTEXITCODE -ne 0) { throw 'The signed release folder did not verify' }
 ```
 
-Attach the verified ZIPs, Linux installers, split assets, signed manifests,
-and both checksum files to a draft release. The Linux ZIP, Debian package,
-and Flatpak bundle are unsigned convenience downloads. `SHA256SUMS` covers
-the ZIP and `SHA256SUMS-linux` covers the two installers. A release missing
-a manifest `.sig` is unavailable as a launcher update.
+Create a draft with the verified ZIPs, split assets, signed manifests, and
+`SHA256SUMS`. A release missing a manifest `.sig` is unavailable as a launcher
+update.
 
 ```powershell
 python tools/release_credits.py --from vPREVIOUS --to "v$version" --thanks --out thanks.md
@@ -324,8 +318,6 @@ $folder = "edvr-artifacts/$runId"
 $assets = @(
     "$folder/ed-up-$version.zip"
     "$folder/ed-up-launcher-linux-$version.zip"
-    "$folder/ed-up-launcher-linux-$version.deb"
-    "$folder/ed-up-launcher-linux-$version.flatpak"
     "$folder/ed-up-manifest-v3.json"
     "$folder/ed-up-manifest-v3.json.sig"
     "$folder/ed-up-manifest-v2.json"
@@ -333,7 +325,6 @@ $assets = @(
     "$folder/ed-up-manifest.json"
     "$folder/ed-up-manifest.json.sig"
     "$folder/SHA256SUMS"
-    "$folder/SHA256SUMS-linux"
 )
 $assets += Get-ChildItem "$folder/ed-up-core-$version.zip", "$folder/ed-up-dlss-*.zip", "$folder/ed-up-xess-*.zip", "$folder/ed-up-fsr4-*.zip", "$folder/ed-up-edhm-*.zip", "$folder/ed-up-edhm-source-*.tar.gz", "$folder/ed-up-launcher.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
 gh release create "v$version" @assets --draft --verify-tag --title "ED Unofficial Patch $version" --notes-file release-notes.md
@@ -341,6 +332,28 @@ if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed' }
 ```
 
 For a prerelease tag, add `--prerelease` to `gh release create` as well.
+
+When the same tagged run lists an `edvr-linux-installers-` artifact, use the exact
+name from the highest listed attempt and add the verified installers to the
+draft. The Linux ZIP, Debian package, and Flatpak bundle are unsigned convenience
+downloads.
+`SHA256SUMS` covers the ZIP and `SHA256SUMS-linux` covers the two installers.
+
+```powershell
+$linuxArtifact = 'LINUX_INSTALLER_ARTIFACT_NAME'  # edvr-linux-installers-<run-id>-<attempt>
+$linuxFolder = "edvr-artifacts/$runId/linux-installers"
+gh run download $runId -n $linuxArtifact -D $linuxFolder
+if ($LASTEXITCODE -ne 0) { throw 'Linux installer download failed' }
+Push-Location $linuxFolder
+try {
+    sha256sum -c SHA256SUMS-linux
+    if ($LASTEXITCODE -ne 0) { throw 'Linux installer checksum verification failed' }
+    $installers = @("ed-up-launcher-linux-$version.deb",
+                    "ed-up-launcher-linux-$version.flatpak", "SHA256SUMS-linux")
+    gh release upload "v$version" @installers
+    if ($LASTEXITCODE -ne 0) { throw 'Linux installer upload failed' }
+} finally { Pop-Location }
+```
 
 On native Windows, a full `build.bat` followed by `package.bat <version>` writes
 the release assets and `SHA256SUMS` to `dist\`. The portable Linux ZIP includes
@@ -359,8 +372,9 @@ succeeds. The packager reports when the entry point is absent.
 `package.bat` prints the signing command when it finishes.
 Run `python tools\sign_manifest.py sign
 dist\ed-up-manifest-v3.json`, `... sign dist\ed-up-manifest-v2.json`, and
-`... sign dist\ed-up-manifest.json`, then `python tools\sign_manifest.py verify dist`,
-and build the Linux installers below before attaching the files from `dist\`.
+`... sign dist\ed-up-manifest.json`, then `python tools\sign_manifest.py verify dist`.
+You can create the draft with the verified files from `dist\` and add the Linux
+installers after building them from that release folder.
 `package_native.py` writes the
 split zips with fixed timestamps and file order, so packaging twice gives the
 same bytes, and it removes older `ed-up-dlss-*.zip`, `ed-up-xess-*.zip` and `ed-up-fsr4-*.zip` from
