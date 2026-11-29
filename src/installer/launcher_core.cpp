@@ -134,12 +134,15 @@ PayloadLoad loadLauncherPayload(const LauncherRoots& roots, const std::wstring& 
     Updater updater(offline, settings);
     Manifest manifest;
     std::vector<PayloadFile> files;
-    if (!updater.loadCurrentManifest(&manifest, &files, &error)) {
+    const std::wstring manifestPath =
+        joinPath(joinPath(settings.launcherDir, L"manifests"), widenUtf8(state.currentManifest()) + L".json");
+    const bool includeEdhm = state.edhm2dMigoto();
+    if (!updater.loadManifestFile(manifestPath, &manifest, &files, &error, &includeEdhm)) {
         load.note = error;
         return load;
     }
     load.kind = PayloadKind::Manifest;
-    load.manifestPath = joinPath(joinPath(roots.launcherDir(), L"manifests"), widenUtf8(state.currentManifest())) + L".json";
+    load.manifestPath = manifestPath;
     load.version = manifest.build;
     for (const ManifestFile& f : manifest.files) {
         if (f.id == "edhm_2dmigoto") { load.hasOptInEdhmAsset = true; break; }

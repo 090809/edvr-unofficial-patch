@@ -88,6 +88,8 @@ struct SessionEnv {
     bool         closeAfterStartArg = false;  // --close-after-start for this run; the saved setting is read too
     bool         frontierLoginArg = false;    // --frontier-login for this run; uses Frontier account on Steam direct launch
     bool         updatedFlag = false;  // started by a self-update: carry on into the update
+    bool         managedLinuxLauncher = false;
+    std::function<std::wstring()> selectedGameDir;
     std::wstring selfExe;          // the running exe: hashed for the check, replaced by self-update
     const char* const* keys = nullptr;  // null means the release keys
     std::string  apiBase;          // empty means GitHub
@@ -100,7 +102,7 @@ struct SessionEnv {
     // The window's side. `post` runs a job on the window's thread.
     std::function<void(std::function<void()>)> post;
     std::function<void()> changed;          // state moved: repaint, re-enable
-    std::function<void()> payloadSwitched;  // an update was adopted and the payload is now it: carry on to the install
+    std::function<bool()> payloadSwitched;  // true when install succeeded, was already current, or was declined
     std::function<void()> closeWindow;      // the new launcher is running: this one is done
     // The game started (true) or is over (false), on every route. The window is minimised while the game
     // runs and comes back when it exits, and stays open for another Play.
@@ -163,6 +165,7 @@ public:
     // The Update button. Self-update first if the manifest wants a newer launcher (and this is
     // the canonical copy), restarting; then the cache, the manifest and the payload.
     void beginUpdate();
+    void selectedGameChanged();
 
     // Starts the game and watches until it is over. `elevated` refuses, before anything is contacted.
     // A Steam or Frontier-store install ("Frontier launcher") with direct launch on signs in to Frontier and
@@ -232,9 +235,15 @@ public:
 
 private:
     void beginCheck();
-    void checkDone(const UpdateCheck& result);
+    void checkDone(const UpdateCheck& result, const std::string& launcherSha, const std::string& channel);
     void updateFailed(const std::string& why);
     void finishSelfUpdate();
+    void finishManagedSelfUpdate(const std::string& updateScope);
+    std::string managedUpdateScope() const;
+    std::string pendingManagedManifest() const;
+    void resumeManagedUpdate();
+    void confirmSwitchedPayload(const std::string& pending);
+    void finishManagedUpdate(const std::string& pending);
     void payloadLoaded(const PayloadLoad& load, unsigned long long gen, bool notify = true);
     UpdaterSettings updaterSettings() const;
     std::unique_ptr<HttpClient> makeHttp() const;
@@ -272,10 +281,13 @@ private:
     UpdateCheck check_;
     std::string updateLine_;
     std::string channel_ = "stable";
+    std::string checkChannel_;
+    std::string launcherSha_;
     bool updating_ = false;
     bool recheckNeeded_ = false;  // queued re-check when opt-in state changes during an in-flight check/update
     bool autoUpdateAfterCheck_ = false;  // explicit user retry: start beginUpdate() once check reports Available
-    bool autoResumed_ = false;  // the update that followed a self-update's restart was started
+    bool autoResumed_ = false;  // handled continuation after a native launcher restart
+    bool managedConfirmation_ = false;  // a pending managed update's install prompt is open
     bool playing_ = false;
     bool directLaunch_ = false;
     bool closeAfterStart_ = false;
