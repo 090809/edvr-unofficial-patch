@@ -2,14 +2,16 @@
 
 ## Status
 
-There is enough evidence for a targeted launcher update. Match native
-OpenXR manifest precedence, read the runtime container's environment hints,
-expire verification when the selected runtime changes, and explain why a
-live probe could not verify a headset. The launcher can do this in the
-existing game prefix. One GE-Proton11-14 / Steam Linux Runtime 4 setup with
-WiVRn 26.9 and a Quest 3 reached **Ready** through the signed loader.
-Flatpak Steam, Protontricks, Epic and other runtimes still need route-specific
-checks. Launcher validation can run with Elite closed.
+The launcher reads Wine and Proton's host environment hints, follows bounded
+OpenXR manifest discovery, and distinguishes an unverified runtime from an
+unverified headset. It invalidates cached verification after a runtime change
+and expires old live results under Wine. Launcher validation can run with
+Elite closed.
+
+One GE-Proton11-14 / Steam Linux Runtime 4 setup with WiVRn 26.9 and a Quest 3
+reached **Ready** through the signed loader during a trial with the import
+enabled. Flatpak Steam, Protontricks, Epic, and other runtimes still need
+route-specific checks.
 
 ## What the local observation establishes
 
@@ -32,10 +34,7 @@ was visible only with `1`, and `WINE_HOST_XDG_CONFIG_DIRS` then included the
 import directory. Both runs exposed `WINE_HOST_HOME` and
 `WINE_HOST_XDG_RUNTIME_DIR`. The corresponding plain names remained unset.
 This isolates the effect of the import flag on manifest visibility. The
-remaining comparison is how the launcher handles those inputs with each
-discovery path. Research used the `saved-profiles` worktree at
-`e424d9dfb1db155b19ba9bee6131be1e447e5775` with its existing uncommitted
-changes.
+remaining comparison is a launcher-only run with the import off and on.
 [`tools/install_proton.py`](../tools/install_proton.py) · [`src/installer/vr_headset.cpp`](../src/installer/vr_headset.cpp).
 
 ## What the loaders actually select
@@ -57,9 +56,8 @@ changes.
   `openxr/1/active_runtime.<abi>.json` (e.g. `x86_64`) before the generic
   filename. It selects the first existing candidate before parsing it.
   A higher-priority generic file beats a lower-priority ABI-specific one.
-  The ABI belongs to the native loader behind the bridge. The candidate in
-  this worktree checks generic filenames only and omits the compiled system
-  directories. [Khronos loader design](https://registry.khronos.org/OpenXR/specs/1.1/loader.html) · [Exact 1.1.46 search](https://github.com/KhronosGroup/OpenXR-SDK/blob/release-1.1.46/src/loader/manifest_file.cpp#L265-L353).
+  The ABI belongs to the native loader behind the bridge. The launcher's bounded search follows ABI order and uses known XDG
+  and Pressure Vessel paths. [Khronos loader design](https://registry.khronos.org/OpenXR/specs/1.1/loader.html) · [Exact 1.1.46 search](https://github.com/KhronosGroup/OpenXR-SDK/blob/release-1.1.46/src/loader/manifest_file.cpp#L265-L353).
 - **Environment and layers.** Wine builds the Windows process environment
   separately. Valve's Wine 11 branch treats `HOME` and `XDG_*` specially
   (normally `WINE_HOST_`-prefixed, with Wine overrides) and filters native
@@ -73,7 +71,7 @@ changes.
   `XR_API_LAYER_PATH` search override. Pressure Vessel imports runtime and
   layer manifests separately. Neither a Windows layer nor a POSIX JSON set
   as a Win32 override supplies the native runtime bridge.
-  [Wine environment construction](https://github.com/ValveSoftware/wine/blob/proton_11.0/dlls/ntdll/unix/env.c) · [Wine PEB environment](https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/env.c) · [ED-UP probe helper](../src/installer/vr_headset.cpp#L1290) · [Khronos layer source](https://github.com/KhronosGroup/OpenXR-SDK/blob/release-1.1.46/src/loader/manifest_file.cpp#L950-L1004) · [Valve import flags](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/wrap.c#L475).
+  [Wine environment construction](https://github.com/ValveSoftware/wine/blob/proton_11.0/dlls/ntdll/unix/env.c) · [Wine PEB environment](https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/env.c) · [`runOpenXrProbeHelper`](../src/installer/vr_headset.cpp) · [Khronos layer source](https://github.com/KhronosGroup/OpenXR-SDK/blob/release-1.1.46/src/loader/manifest_file.cpp#L950-L1004) · [Valve import flags](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/wrap.c#L475).
 
 ## Implementation bounds and route coverage
 
@@ -84,7 +82,7 @@ changes.
   Elite's Steam launch options are a separate configuration. Valve rewrites
   manifests for the container, gives the primary architecture the generic
   filename, and prepends its imported XDG directory when an import exists.
-  Use the imported view for classification. [Steam plan](../tools/install_proton.py#L829) · [Valve runtime import](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/runtime.c#L8497) · [Valve naming](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/runtime.c#L5174) · [WiVRn Steam notes](https://github.com/WiVRn/WiVRn/blob/master/docs/steamvr.md).
+  Use the imported view for classification. [`build_plan`](../tools/install_proton.py) · [Valve runtime import](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/runtime.c#L8497) · [Valve naming](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/runtime.c#L5174) · [WiVRn Steam notes](https://github.com/WiVRn/WiVRn/blob/master/docs/steamvr.md).
 - **Manifest hints.** Prefer the runtime container's environment. Use the
   observed `WINE_HOST_*` names as read-only hints and verify runner variants
   before adding an environment handoff. If the config-dir list is missing,
@@ -99,7 +97,7 @@ changes.
   library paths are interpreted by the real loader, and the launcher can
   treat a Linux library as unverified if its Win32 view differs. Discovery
   should read metadata only, with no manifest copying, registry edits,
-  recursive search or loading a DLL from the hint. [Candidate and read code](../src/installer/vr_headset.cpp#L662) · [XDG absolute path rule](https://specifications.freedesktop.org/basedir/latest/#variables) · [Khronos runtime manifest design](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc).
+  recursive search or loading a DLL from the hint. [`linuxOpenXrManifestCandidates`](../src/installer/vr_headset.cpp) · [XDG absolute path rule](https://specifications.freedesktop.org/basedir/latest/#variables) · [Khronos runtime manifest design](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc).
 - **Flatpak Steam and Protontricks.** Flatpak Steam needs the relevant
   manifest, deployment and IPC path visible before the inner import.
   Valve's import exposes known sockets such as `wivrn/comp_ipc` and
@@ -117,7 +115,7 @@ changes.
   consumes the flag and the outer manager forwards it before adding any
   default. Plain Wine and direct Proton need an independently proven bridge,
   native loader and accessible runtime. Epic game sign-in belongs to its
-  manager. [Epic wrapper plan](../tools/install_proton.py#L721) · [UMU environment and invocation](https://github.com/Open-Wine-Components/umu-launcher/blob/main/umu/umu_run.py) · [Packaged Linux instructions](../release/README-launcher-linux.txt).
+  manager. [`build_epic_plan`](../tools/install_proton.py) · [UMU environment and invocation](https://github.com/Open-Wine-Components/umu-launcher/blob/main/umu/umu_run.py) · [Packaged Linux instructions](../release/README-launcher-linux.txt).
 
 ## Live checks and acceptance
 
@@ -129,7 +127,7 @@ changes.
   classification and visible service can therefore suppress a valid query.
   Missing liveness should remain unverified. Any additional one-shot probe
   path needs route-specific proof of safe liveness and Elite exclusion.
-  Retain the SteamVR start/hang guard. [Launcher rules](../src/installer/vr_headset.cpp#L934) · [PID visibility](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html) · [Valve Flatpak subsandbox PID sharing](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/wrap.c#L562) · [Unix socket semantics](https://man7.org/linux/man-pages/man7/unix.7.html) · [Proton SteamVR guard](https://github.com/ValveSoftware/Proton/blob/proton_11.0/wineopenxr/openxr_loader.c#L78-L84).
+  Retain the SteamVR start/hang guard. [`shouldRunLiveOpenXrProbe`](../src/installer/vr_headset.cpp) · [PID visibility](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html) · [Valve Flatpak subsandbox PID sharing](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/main/pressure-vessel/wrap.c#L562) · [Unix socket semantics](https://man7.org/linux/man-pages/man7/unix.7.html) · [Proton SteamVR guard](https://github.com/ValveSoftware/Proton/blob/proton_11.0/wineopenxr/openxr_loader.c#L78-L84).
 - Keep the signed release-manifest and exact loader size/hash checks
   in the helper, scoped DLL search, 2.5-second timeout/cancellation, and
   no live query while elevated, actively playing, or with Elite seen in
@@ -144,14 +142,14 @@ changes.
   with the previous WiVRn headset. Include the resolved runtime target or
   manifest content in the identity, and age verification when connection
   changes may be invisible, such as when the server stays running after
-  a headset disconnects. [Signed loader and helper](../src/installer/vr_headset.cpp#L1233) · [Static merge](../src/installer/vr_headset.cpp#L1596) · [UI scheduling and timeout](../src/installer/launcher_gui.inc#L176).
+  a headset disconnects. [`resolveSignedOpenXrLoader`](../src/installer/vr_headset.cpp) · [`mergeStaticRefreshWithLive`](../src/installer/vr_headset.cpp) · [UI scheduling and timeout](../src/installer/launcher_gui.inc).
 - Report what the probe established. Distinguish a missing Windows bridge,
   a native runtime the launcher could not see, a skipped probe, a timeout,
   a loader or runtime error, and a successful instance that reported the
   HMD form factor unavailable (`XR_ERROR_FORM_FACTOR_UNAVAILABLE`). Show
   **Runtime unverified** when a probe lacks sufficient evidence, with the
   reason where known. A runtime can still be available when its service
-  or socket is hidden from the launcher. [Status resolution](../src/installer/vr_headset.cpp#L1405).
+  or socket is hidden from the launcher. [`resolveVrHeadsetStatus`](../src/installer/vr_headset.cpp).
 - For a fresh Ready result, the real loader created an instance and
   reported a non-null HMD system ID from `xrGetSystem`. Runtime/system
   properties can supply names. The device's driver, streamer and runtime
@@ -173,7 +171,7 @@ changes.
    bridge, same bridge with changed native runtime, stale results, signed
    payload rejection, blocked snapshots/elevation/running Elite and
    timeout. Demonstrate failure without the fix, then use Native Windows
-   CI for C++ validation. [Wrapper self-tests](../tools/install_proton.py#L2261) · [Launcher probe tests](../tools/launcher_test/launcher_test.cpp#L7197) · [Build workflow](../.github/workflows/release.yml).
+   CI for C++ validation. [`install_proton.py self-tests`](../tools/install_proton.py) · [`testVrHeadsetDetection`](../tools/launcher_test/launcher_test.cpp) · [Build workflow](../.github/workflows/release.yml).
 3. Repeat a launcher-only positive and negative check with native Steam
    and SteamVR first, then Flatpak Steam with WiVRn before and after the
    documented grants. Next check Protontricks and an existing Epic/UMU

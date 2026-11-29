@@ -675,6 +675,39 @@ std::wstring wineHomeConfigDir(const std::wstring& homeDir) {
 
 }  // namespace
 
+WineOpenXrEnvironment readWineOpenXrEnvironment(const std::function<std::wstring(const wchar_t*)>& read) {
+    const auto hostValue = [&](const wchar_t* name) {
+        // Proton can expose the container values under WINE_HOST_* with no plain Win32 counterpart.
+        const std::wstring host = read((L"WINE_HOST_" + std::wstring(name)).c_str());
+        return host.empty() ? read(name) : host;
+    };
+    WineOpenXrEnvironment env{hostValue(L"XDG_CONFIG_HOME"), hostValue(L"XDG_CONFIG_DIRS"),
+                              hostValue(L"HOME"), hostValue(L"XDG_RUNTIME_DIR")};
+    if (!isAbsolutePosixPath(env.home)) env.home = read(L"WINEHOMEDIR");
+    return env;
+}
+
+OpenXrManifestInfo readFirstLinuxOpenXrManifest(const std::vector<std::wstring>& candidates, bool exactPath) {
+    for (const std::wstring& candidate : candidates) {
+        const DWORD attrs = GetFileAttributesW(candidate.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            if (!exactPath && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) continue;
+        }
+        // The loader selects a candidate before parsing. Preserve that selection when reading fails.
+        OpenXrManifestInfo info;
+        info.jsonPath = candidate;
+        if (attrs == INVALID_FILE_ATTRIBUTES) return info;
+        std::string text;
+        if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) && readUtf8TextFile(candidate, &text)) {
+            info = parseOpenXrRuntimeJson(text, candidate);
+        }
+        info.jsonExists = true;
+        return info;
+    }
+    return {};
+}
+
 std::vector<std::wstring> linuxOpenXrManifestCandidates(const std::wstring& xdgConfigHome,
                                                         const std::wstring& homeDir,
                                                         const std::wstring& xdgConfigDirs) {
@@ -1937,43 +1970,7 @@ VrHeadsetReport probeVrHeadset(const VrProbeOptions& options) {
     //    can only reach a host runtime through Proton's wineopenxr registry entry or XR_RUNTIME_JSON);
     //  - when Windows points at Proton's wineopenxr bridge, read the host manifest as a
     //    platform hint so WiVRn / Monado / SteamVR behind wineopenxr is identified accurately.
-    auto readLinuxEnv = [&](const wchar_t* name) -> std::wstring {
-        if (!in.underWine) return {};
-        // Proton can expose the container values under WINE_HOST_* with no plain Win32 counterpart.
-        const std::wstring host = readEnvW((L"WINE_HOST_" + std::wstring(name)).c_str());
-        return host.empty() ? readEnvW(name) : host;
-    };
-    const std::wstring xdgConfigHome = readLinuxEnv(L"XDG_CONFIG_HOME");
-    const std::wstring xdgConfigDirs = readLinuxEnv(L"XDG_CONFIG_DIRS");
-    std::wstring home = readLinuxEnv(L"HOME");
-    if (in.underWine && !isAbsolutePosixPath(home)) home = readEnvW(L"WINEHOMEDIR");
-
-    auto findLinuxHostManifest = [&]() -> OpenXrManifestInfo {
-        const bool posixOverride = !envRuntime.empty() && envRuntime[0] == L'/';
-        if (posixOverride && !isAbsolutePosixPath(envRuntime)) return {};
-        const std::vector<std::wstring> candidates = posixOverride
-            ? std::vector<std::wstring>{normalizeWinePosixPath(envRuntime, true)}
-            : linuxOpenXrManifestCandidates(xdgConfigHome, home, xdgConfigDirs);
-        for (const std::wstring& cand : candidates) {
-            const DWORD attrs = GetFileAttributesW(cand.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES) {
-                const DWORD error = GetLastError();
-                if (!posixOverride && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) continue;
-            }
-            // The loader selects a candidate before parsing. An unreadable or malformed candidate
-            // cannot establish that a lower-priority runtime is the selected one.
-            OpenXrManifestInfo info;
-            info.jsonPath = cand;
-            if (attrs == INVALID_FILE_ATTRIBUTES) return info;
-            std::string text;
-            if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) && readUtf8TextFile(cand, &text)) {
-                info = parseOpenXrRuntimeJson(text, cand);
-            }
-            info.jsonExists = true;
-            return info;
-        }
-        return {};
-    };
+    const WineOpenXrEnvironment host = in.underWine ? readWineOpenXrEnvironment(readEnvW) : WineOpenXrEnvironment{};
 
     auto libraryPresentForManifest = [&](const std::wstring& libPath) -> bool {
         if (libPath.empty()) return true;
@@ -2002,14 +1999,20 @@ VrHeadsetReport probeVrHeadset(const VrProbeOptions& options) {
     }
     const bool wineBridge = usesWineOpenXrBridge(in);
     if (!in.localConfigInvalid && in.underWine && (in.activeRuntimePath.empty() || wineBridge)) {
-        in.linuxHostManifest = findLinuxHostManifest();
+        const bool posixOverride = !envRuntime.empty() && envRuntime[0] == L'/';
+        if (!posixOverride) {
+            in.linuxHostManifest = readFirstLinuxOpenXrManifest(
+                linuxOpenXrManifestCandidates(host.configHome, host.home, host.configDirs));
+        } else if (isAbsolutePosixPath(envRuntime)) {
+            in.linuxHostManifest = readFirstLinuxOpenXrManifest({normalizeWinePosixPath(envRuntime, true)}, true);
+        }
     }
 
     // Layer 2: Running VR runtime & streaming bridge processes (+ Linux compositor IPC sockets under Wine).
     bool procSnapshotOk = false;
     in.runningProcesses = snapshotRunningProcesses(in.underWine, &procSnapshotOk);
     if (in.underWine) {
-        const std::wstring xdgRuntimeDir = readLinuxEnv(L"XDG_RUNTIME_DIR");
+        const std::wstring& xdgRuntimeDir = host.runtimeDir;
         if (!xdgRuntimeDir.empty()) {
             auto hasAnySocket = [](const std::vector<std::wstring>& paths) {
                 for (const std::wstring& p : paths) {
@@ -2049,9 +2052,9 @@ VrHeadsetReport probeVrHeadset(const VrProbeOptions& options) {
         std::wstring linuxVrPath = trimW(readEnvW(L"VR_PATHREG_OVERRIDE"));
         if (!linuxVrPath.empty()) {
             linuxVrPath = normalizeWinePosixPath(linuxVrPath, true);
-        } else if (isAbsolutePosixPath(xdgConfigHome)) {
-            linuxVrPath = joinPath(normalizeWinePosixPath(xdgConfigHome, true), L"openvr\\openvrpaths.vrpath");
-        } else if (const std::wstring configDir = wineHomeConfigDir(home); !configDir.empty()) {
+        } else if (isAbsolutePosixPath(host.configHome)) {
+            linuxVrPath = joinPath(normalizeWinePosixPath(host.configHome, true), L"openvr\\openvrpaths.vrpath");
+        } else if (const std::wstring configDir = wineHomeConfigDir(host.home); !configDir.empty()) {
             linuxVrPath = joinPath(configDir, L"openvr\\openvrpaths.vrpath");
         }
         std::string vrpathText;

@@ -6582,6 +6582,39 @@ void testVrHeadsetDetection() {
                   !isPosixSharedLibraryPath(L"C:\\SteamVR\\steamxr.dll"),
               "isPosixSharedLibraryPath recognizes .so and versioned .so.N paths");
     }
+    {
+        const std::map<std::wstring, std::wstring> environment = {
+            {L"WINE_HOST_XDG_CONFIG_DIRS", L"/pressure-vessel/xdg"},
+            {L"XDG_CONFIG_DIRS", L"/etc/xdg"},
+            {L"XDG_RUNTIME_DIR", L"/run/user/1000"},
+            {L"HOME", L"not-an-absolute-path"},
+            {L"WINEHOMEDIR", L"Z:\\home\\player"},
+        };
+        const auto wine = readWineOpenXrEnvironment([&](const wchar_t* key) {
+            const auto value = environment.find(key);
+            return value == environment.end() ? std::wstring() : value->second;
+        });
+        const auto candidates = linuxOpenXrManifestCandidates(wine.configHome, wine.home, wine.configDirs);
+        check(candidates == std::vector<std::wstring>{
+                  L"Z:\\home\\player\\.config\\openxr\\1\\active_runtime.x86_64.json",
+                  L"Z:\\home\\player\\.config\\openxr\\1\\active_runtime.json",
+                  L"Z:\\pressure-vessel\\xdg\\openxr\\1\\active_runtime.x86_64.json",
+                  L"Z:\\pressure-vessel\\xdg\\openxr\\1\\active_runtime.json"} &&
+                  wine.runtimeDir == L"/run/user/1000",
+              "Wine selects the host XDG directories, the mapped home and a plain runtime-dir fallback");
+
+        const std::wstring dir = fresh("linux-openxr-selection");
+        const std::wstring abi = P(dir, L"active_runtime.x86_64.json");
+        const std::wstring generic = P(dir, L"active_runtime.json");
+        check(writeAll(generic, R"({"runtime":{"name":"WiVRn","library_path":"libopenxr_wivrn.so"}})"),
+              "stage the fallback runtime");
+        const auto fallback = readFirstLinuxOpenXrManifest({abi, generic});
+        check(fallback.valid && fallback.jsonPath == generic, "an absent ABI manifest allows the generic runtime");
+        check(writeAll(abi, "broken manifest"), "stage the malformed ABI runtime");
+        const auto malformed = readFirstLinuxOpenXrManifest({abi, generic});
+        check(malformed.jsonExists && !malformed.valid && malformed.jsonPath == abi,
+              "an existing malformed ABI manifest leaves the runtime unverified");
+    }
     if (runningUnderWine() && g_scratch.compare(0, 3, L"Z:\\") == 0) {
         VrProbeOptions opts;
         opts.gameDir = P(g_scratch, L"Wine OpenXR");

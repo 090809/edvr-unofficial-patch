@@ -22,6 +22,7 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -195,7 +196,15 @@ struct VrProbeOptions {
     HANDLE cancelEvent = nullptr;
 };
 
+struct WineOpenXrEnvironment {
+    std::wstring configHome;
+    std::wstring configDirs;
+    std::wstring home;
+    std::wstring runtimeDir;
+};
+
 // Pure helpers (unit-tested directly in launcher_test).
+WineOpenXrEnvironment readWineOpenXrEnvironment(const std::function<std::wstring(const wchar_t*)>& read);
 VrPlatform classifyVrPlatform(const std::wstring& pathOrName, const std::wstring& libraryPath = L"");
 std::wstring vrPlatformDisplayName(VrPlatform platform, const std::wstring& customName = L"");
 bool isWineOpenXrBridgePath(const std::wstring& pathOrName, const std::wstring& libraryPath = L"");
@@ -223,6 +232,7 @@ VrHeadsetReport mergeStaticRefreshWithLive(const VrHeadsetReport& freshStatic, c
 VrPreflightWarning evaluateVrLaunchPreflight(const VrHeadsetReport& report);
 std::wstring redactUserPath(const std::wstring& path);
 std::string formatVrEnvironmentSnapshot(const VrHeadsetReport& report);
+OpenXrManifestInfo readFirstLinuxOpenXrManifest(const std::vector<std::wstring>& candidates, bool exactPath = false);
 
 // Signed loader lookup and out-of-process probe runner / child entrypoint.
 // Resolves openxr_loader.dll from the signed manifest under `roots` (checking `<gameDir>\Openvr\win64`
