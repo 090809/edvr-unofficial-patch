@@ -2400,8 +2400,8 @@ void testInstanceHandoff() {
     check(!ordinary, "an ordinary start cannot take the mutex while a replacement holds the reservation");
     if (ordinary) releaseInstanceMutex();
     const bool replacement = takeInstanceMutex(0, true);
-    check(replacement && WaitForSingleObject(reservation, 0) == WAIT_OBJECT_0,
-          "the replacement acknowledges the handoff and can take the mutex");
+    check(!replacement && WaitForSingleObject(reservation, 0) == WAIT_TIMEOUT,
+          "a replacement cannot take the mutex after the approval event disappears");
     if (replacement) releaseInstanceMutex();
     check(!startLauncherProcess(P(g_fakes, L"ed_up_fake_game.exe"), L"--run-ms 1", true),
           "a new replacement cannot reuse a previous replacement's acknowledgement");
@@ -2449,6 +2449,42 @@ void testInstanceHandoff() {
     if (pending) CloseHandle(pending);
     if (permitted) CloseHandle(permitted);
     releaseInstanceMutex();
+
+    const std::wstring childEvent = L"Local\\ED-UP-Launcher-Test-" + std::to_wstring(GetCurrentProcessId());
+    HANDLE childReady = CreateEventW(nullptr, TRUE, FALSE, childEvent.c_str());
+    if (!childReady) return;
+    const bool originalForStall = takeInstanceMutex(0);
+    check(originalForStall, "prepare a stalled replacement");
+    if (!originalForStall) {
+        CloseHandle(childReady);
+        return;
+    }
+    std::atomic<bool> cancel = false;
+    DWORD childStatus = WAIT_FAILED;
+    std::thread cancelWaiter([&]() {
+        childStatus = WaitForSingleObject(childReady, 4000);
+        cancel = true;
+    });
+    const bool started = startLauncherProcess(g_self, L"--test-stalled-replacement " + quoteArg(childEvent),
+                                             true, &cancel);
+    cancelWaiter.join();
+    releaseInstanceMutex();
+    const bool recovered = takeInstanceMutex(0);
+    check(childStatus == WAIT_OBJECT_0 && !started && recovered,
+          "cancelling a stalled replacement releases its reservation for an ordinary start");
+    if (recovered) releaseInstanceMutex();
+
+    ResetEvent(childReady);
+    const bool originalForSuccess = takeInstanceMutex(0);
+    check(originalForSuccess, "prepare a working replacement");
+    if (originalForSuccess) {
+        const bool approvedChild = startLauncherProcess(
+            g_self, L"--test-approved-replacement " + quoteArg(childEvent), true);
+        releaseInstanceMutex();
+        check(approvedChild && WaitForSingleObject(childReady, 4000) == WAIT_OBJECT_0,
+              "the restarted launcher takes the reserved instance after the original exits");
+    }
+    CloseHandle(childReady);
 }
 
 // ---- register and unregister ------------------------------------------------------------------
@@ -8249,6 +8285,27 @@ void testEdhm2dMigoto() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--test-stalled-replacement") == 0) {
+        const std::wstring readyName = widenUtf8(argv[2]);
+        HANDLE reservation = OpenEventW(SYNCHRONIZE, FALSE, kInstanceHandoffEvent);
+        HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, readyName.c_str());
+        if (reservation && ready) {
+            SetEvent(ready);
+            WaitForSingleObject(reservation, 5000);
+        }
+        if (ready) CloseHandle(ready);
+        if (reservation) CloseHandle(reservation);
+        return 0;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--test-approved-replacement") == 0) {
+        if (!takeInstanceMutex(4000, true)) return 1;
+        HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, widenUtf8(argv[2]).c_str());
+        releaseInstanceMutex();
+        if (!ready) return 1;
+        SetEvent(ready);
+        CloseHandle(ready);
+        return 0;
+    }
     // The stand-in for the elevated copy: applyElevated starts this program with --apply-plan.
     if (argc == 5 && std::strcmp(argv[1], "--apply-plan") == 0 && std::strcmp(argv[3], "--key") == 0) {
         const char* keys[2] = {argv[4], nullptr};

@@ -206,6 +206,10 @@ HANDLE g_instanceMutex = nullptr;
 bool takeInstanceMutex(unsigned waitMs, bool replacing) {
     HANDLE handoff = replacing ? OpenEventW(EVENT_MODIFY_STATE, FALSE, kInstanceHandoffEvent) : nullptr;
     HANDLE approved = handoff ? OpenEventW(SYNCHRONIZE, FALSE, kInstanceHandoffApprovedEvent) : nullptr;
+    if (handoff && !approved) {
+        CloseHandle(handoff);
+        return false;
+    }
     if (handoff) SetEvent(handoff);
     bool acquired = false;
     const ULONGLONG deadline = GetTickCount64() + waitMs;
@@ -294,7 +298,13 @@ bool startLauncherProcess(const std::wstring& exe, const std::wstring& arguments
                 const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(100, deadline - now));
                 ready = WaitForMultipleObjects(2, waits, FALSE, waitMs);
             }
-            started = ready == WAIT_OBJECT_0 && (!cancel || !*cancel) && SetEvent(approved);
+            started = ready == WAIT_OBJECT_0 && (!cancel || !*cancel) &&
+                      WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT && SetEvent(approved);
+            if (!started && WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {
+                // The unapproved child can hold the reservation after this process closes its handles.
+                // Stop only the process we started, before releasing the reservation to ordinary starts.
+                if (TerminateProcess(pi.hProcess, ERROR_CANCELLED)) WaitForSingleObject(pi.hProcess, 1000);
+            }
         }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
