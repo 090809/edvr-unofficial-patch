@@ -1002,20 +1002,23 @@ def self_test():
                 result = subprocess.run([str(launcher_script)], cwd=elsewhere,
                                         env=dict(env, PATH=""), capture_output=True, check=False)
                 assert result.returncode != 0 and b"python3 is required" in result.stderr
-            artifacts = [root / "dist" / (name + "-1.2.3.zip") for name in ("ed-up", "ed-up-launcher-linux")]
-            artifacts.append(root / "dist" / SUMS_NAME)
+            archives = [root / "dist" / (name + "-1.2.3.zip") for name in ("ed-up", "ed-up-launcher-linux")]
+            checksums = root / "dist" / SUMS_NAME
+            artifacts = [*archives, checksums]
             old_archives = {path: path.read_bytes() for path in artifacts}
             linux_binary.unlink()
             assert package(root, "1.2.3", no_dlss=True, dry_run=True) == 0
             assert all(path.read_bytes() == old_archives[path] for path in artifacts)
             assert package(root, "1.2.3", no_dlss=True) == 0
-            with zipfile.ZipFile(artifacts[1]) as archive_without_elf:
+            with zipfile.ZipFile(archives[1]) as archive_without_elf:
                 assert LAUNCHER_LINUX_DESKTOP not in archive_without_elf.namelist()
                 assert {LAUNCHER_LINUX_SH, LAUNCHER_LINUX_WRAPPER, LAUNCHER_ASSET} <= set(archive_without_elf.namelist())
-            assert artifacts[0].read_bytes() == old_archives[artifacts[0]]
+            assert archives[0].read_bytes() == old_archives[archives[0]]
             linux_binary.write_bytes(linux_fixture)
             assert package(root, "1.2.3", no_dlss=True) == 0
-            assert all(path.read_bytes() == old_archives[path] for path in artifacts)
+            assert all(path.read_bytes() == old_archives[path] for path in archives)
+            # Each successful package can get a new manifest issuance time and checksum.
+            old_archives[checksums] = checksums.read_bytes()
 
             for missing_file in (wrapper_source, epic_library_source, launcher_sh_source,
                                  launcher_protontricks_source, launcher_readme_source):
