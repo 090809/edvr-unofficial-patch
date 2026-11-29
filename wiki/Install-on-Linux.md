@@ -12,6 +12,8 @@ If both Steam and Epic copies of Elite are installed, choose the store when the 
 
 Use the launcher's **Download & update** button when a signed release is available. If it includes a newer launcher, ED-UP updates your user copy and reopens automatically. If the patch also needs updating, ED-UP asks before changing the game files. This works with both the Debian package and the Flatpak bundle.
 
+The installed launcher opens one window at a time. If it is already open, use your desktop's task switcher to return to it.
+
 ## Steam
 
 This section is for a Steam copy. That includes Flatpak Steam, when Steam's files are available to your user, and the Steam Deck. An Epic copy is [further down](#epic-on-linux).

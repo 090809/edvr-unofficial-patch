@@ -16,10 +16,22 @@ from linux_desktop_window import identify_window  # noqa: E402
 
 
 def run_launcher(command, env, fd, exe):
-    # Keep the launcher lease in the actual runner if this supervisor exits.
-    with subprocess.Popen(command, env=env, pass_fds=(fd,)) as process:
+    # Keep the lease if this supervisor exits. The helper retains it until Wine exits
+    # and closes it on exec so wineserver and its children never inherit it.
+    helper = [sys.executable, __file__, "--hold-launch-lock", str(fd), *command]
+    with subprocess.Popen(helper, env=env, pass_fds=(fd,)) as process:
         identify_window(process, exe)
         return process.wait()
+
+
+def hold_launch_lock(fd, command):
+    try:
+        with os.fdopen(fd, "a"):
+            os.set_inheritable(fd, False)
+            return subprocess.run(command, check=False).returncode
+    except OSError as error:
+        print(f"ED-UP: could not start the selected Wine/Proton runtime: {error}", file=sys.stderr)
+        return 1
 
 
 def main(arguments):
@@ -82,4 +94,6 @@ def main(arguments):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 4 and sys.argv[1] == "--hold-launch-lock":
+        sys.exit(hold_launch_lock(int(sys.argv[2]), sys.argv[3:]))
     sys.exit(main(sys.argv[1:]))

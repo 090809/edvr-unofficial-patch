@@ -610,6 +610,18 @@ def installed_update_self_test(library, data, *, flatpak):
             sys.exit(0)
         backup = exe.with_name(exe.name + '.old')
         started = exe.read_bytes().decode('ascii')
+        service = os.environ.get('EDUP_TEST_DETACHED_SERVICE')
+        if service and os.fork() == 0:
+            os.setsid()
+            with open(os.devnull, 'rb+') as devnull:
+                for descriptor in (0, 1, 2):
+                    os.dup2(devnull.fileno(), descriptor)
+            marker = Path(service)
+            marker.with_suffix('.ready').touch()
+            deadline = time.monotonic() + 10
+            while marker.is_file() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            os._exit(0)
         assert sys.argv.count('--updated') <= 1
         if '--updated' in sys.argv:
             backup.unlink()
@@ -671,6 +683,19 @@ def installed_update_self_test(library, data, *, flatpak):
     assert (library / LAUNCHER_ASSET).read_bytes() == b"MZ preview fixture"
     if flatpak:
         assert not (host_data / "ed-up-launcher").exists()
+
+    service = data / "detached-service"
+    service.touch()
+    try:
+        assert subprocess.check_output(launch, env=dict(env, EDUP_TEST_DETACHED_SERVICE=str(service)),
+                                       text=True, timeout=5).splitlines() == ["started MZ v4"]
+        deadline = time.monotonic() + 5
+        while not service.with_suffix(".ready").is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert service.with_suffix(".ready").is_file(), "the detached process did not start"
+        assert subprocess.check_output(launch, env=env, text=True, timeout=5).splitlines() == ["started MZ v4"]
+    finally:
+        service.unlink()
 
     barrier = data / "lease"
     barrier.touch()
