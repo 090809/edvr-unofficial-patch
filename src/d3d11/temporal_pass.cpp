@@ -4538,7 +4538,11 @@ void* temporalInner(void* srcTex, int eye, const float* bounds,
         // "temporal AA ms" average (temporalPassDlaaTotals) is fed by the
         // same widened set, so it now samples every frame instead of 1-in-32;
         // its meaning (an average ms per eye-call) is unchanged.
-        const bool timingWanted = gpuTimingOwns(ctx);
+        // Sample 1-in-16 frames (both eyes of the same frame together so eye-pair matching drops zero lone eyes)
+        // to cut 20-24 untagged Ends/frame down to ~1.5 and stay below NVIDIA's 32-query mid-frame kick cliff.
+        static uint32_t g_priceFrameSeq = 0;
+        if (eye == 0) ++g_priceFrameSeq;
+        const bool timingWanted = gpuTimingOwns(ctx) && ((g_priceFrameSeq & 15u) == 0u);
         const int qs = timingWanted ? acquireSlot(dev) : -1;
         if (timingWanted && qs < 0) ++g_droppedNoSlot;
         if (qs >= 0) {

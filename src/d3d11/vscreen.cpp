@@ -1,5 +1,6 @@
 #include "vscreen.h"
 #include "gpu_timing.h"
+#include "gpu_query_count.h"
 #include "optimized_station.h"   // the station's sun skip while sealed (optimized_station.cpp)
 #include "desktop_window.h"      // visual.desktop_window: Elite's draws into the swap chain's buffer are skipped while the eye image is drawn there
 #include "station_draw_mask.h"   // the flat sun draw issued with every write masked (built 2026-10-21)
@@ -3299,8 +3300,8 @@ void STDMETHODCALLTYPE hookedPSSetConstantBuffers(ID3D11DeviceContext* self, UIN
                                                   UINT n, ID3D11Buffer* const* bufs) {
     // Hot: every PS constant-buffer bind. Installed for the flat scope, so a VR launch passes through here.
     if (!runtimeFlatProfile()) {
-        // Inactive while VR runs: timed from here to the forward call (cross_profile_cost.h).
-        cross_profile::enterSitePlainCount(cross_profile::Site::FlatPsConstantBuffers, true).stop();
+        // Inactive while VR runs: zero body work before forward, so count plainly without 1-in-64 QPC pairs (issue #153).
+        cross_profile::countSitePlain(cross_profile::Site::FlatPsConstantBuffers, true);
         g_state->realPSSetConstantBuffers(self, start, n, bufs);
         return;
     }
@@ -7874,8 +7875,30 @@ void installVScreenFixes(ID3D11Device* device, HookMode mode) {
     if (!ctx) return;
 
     // The measured owner path supplies the canonical context and actual OS
-    // thread. Timing failure never prevents installing the rendering fixes.
-    gpuTimingBind(device, ctx);
+    // thread. Pass direct realBegin/realEnd ops so ED-UP's own GpuTimer and
+    // gpu_census queries bypass hookedBegin/hookedEnd -> replayQueryKind (#285)
+    // while still recording owner End counts.
+    GpuSpanD3D11Ops timingOps{};
+    timingOps.user = ctx;
+    timingOps.createQuery = [](void*, ID3D11Device* d, const D3D11_QUERY_DESC* desc, ID3D11Query** q) -> HRESULT {
+        return d->CreateQuery(desc, q);
+    };
+    timingOps.begin = [](void* ownerCtx, ID3D11DeviceContext* c, ID3D11Asynchronous* q) -> HRESULT {
+        if (g_state && g_state->realBegin && ownerCtx == c) g_state->realBegin(c, q);
+        else c->Begin(q);
+        return S_OK;
+    };
+    timingOps.end = [](void* ownerCtx, ID3D11DeviceContext* c, ID3D11Asynchronous* q) -> HRESULT {
+        gpuQueryNoteEnd();
+        if (g_state && g_state->realEnd && ownerCtx == c) g_state->realEnd(c, q);
+        else c->End(q);
+        return S_OK;
+    };
+    timingOps.getData = [](void*, ID3D11DeviceContext* c, ID3D11Asynchronous* q, void* p, UINT n, UINT flags) -> HRESULT {
+        return c->GetData(q, p, n, flags);
+    };
+    timingOps.releaseQuery = [](void*, ID3D11Query* q) noexcept { q->Release(); };
+    gpuTimingBind(device, ctx, timingOps);
     gpuFrameBind(device, ctx, cfg.getBool("advanced.app_gpu_timing", false));
 
     g_state = new State();

@@ -5304,7 +5304,8 @@ bool vrBakeAimTick(uint32_t frame) {
     g_vr.aimDwell[a] = dwell;
     g_vr.aimWrite[a] = writes;
     concoursePaneVrBakeAimFrame(frame, static_cast<int>(d), dwell, writes);
-    if (writes) recOpen(frame, d, dwell, g_vr.centre);   // TEMPORARY (H62 instrument, Flight 56): the judges' records of this aim's window
+    // TEMPORARY (H62 instrument, Flight 56): retired from default-on VR bake path.
+    (void)writes;
     for (int e = 0; e < 2; ++e) cvb::eyeAt(eyeToHead[e], rows, g_vr.aimPred[a][e]);
     g_vr.aimValid[a] = true;
     ++g_vr.aimTicks;

@@ -11,6 +11,8 @@
 #include <type_traits>
 #include <memory>
 #include "../../src/d3d11/gpu_timing.h"
+#include "../../src/d3d11/gpu_query_count.h"
+#include "../../src/d3d11/flat_replay_query_cache.h"
 #include "../../src/d3d11/gpu_frame_timing.h"
 #include "../../src/common/gpu_frame_protocol.h"
 extern "C" uint64_t WINAPI edvrGpuFrameEvent(unsigned, unsigned, uint64_t, unsigned, unsigned, void*);
@@ -1050,7 +1052,39 @@ void hdrSeedProbeCases(Device& d) {
         frame.consume(); frame.finish(); probe.reset(f.ctx()); f.finish();
     }
 }
-void run(){Runtime runtime;Device device(runtime);policyCases(device,runtime);frameDriverCases(device);controllerCases(device,runtime);nativeWork(device);nativeFrameWork(device);hdrDrawRouteCases(device);hdrSeedProbeCases(device);std::printf("PASS: %u shared GPU timer lifecycle checks\n",checks);}
+void replayQueryCacheCases(Device& d) {
+    FlatReplayQueryKindCache cache;
+    D3D11_QUERY_DESC tsDesc{D3D11_QUERY_TIMESTAMP, 0};
+    D3D11_QUERY_DESC djDesc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    D3D11_QUERY_DESC ocDesc{D3D11_QUERY_OCCLUSION, 0};
+    ComPtr<ID3D11Query> qTs, qDj, qOc;
+    hr(d.dev->CreateQuery(&tsDesc, &qTs));
+    hr(d.dev->CreateQuery(&djDesc, &qDj));
+    hr(d.dev->CreateQuery(&ocDesc, &qOc));
+    FlatReplayQueryTracker::Kind k = FlatReplayQueryTracker::Kind::Unknown;
+    check(!cache.lookup(qTs.Get(), k), "replayQueryCache misses on cold query");
+    check(cache.store(qTs.Get(), FlatReplayQueryTracker::Kind::EndOnly), "replayQueryCache stores TIMESTAMP with destruction watcher");
+    check(cache.store(qDj.Get(), FlatReplayQueryTracker::Kind::Timing), "replayQueryCache stores DISJOINT with destruction watcher");
+    check(cache.store(qOc.Get(), FlatReplayQueryTracker::Kind::Count), "replayQueryCache stores OCCLUSION with destruction watcher");
+    check(cache.lookup(qTs.Get(), k) && k == FlatReplayQueryTracker::Kind::EndOnly, "replayQueryCache hits EndOnly");
+    check(cache.lookup(qDj.Get(), k) && k == FlatReplayQueryTracker::Kind::Timing, "replayQueryCache hits Timing");
+    check(cache.lookup(qOc.Get(), k) && k == FlatReplayQueryTracker::Kind::Count, "replayQueryCache hits Count");
+    ID3D11Asynchronous* rawTs = qTs.Get();
+    qTs.Reset();
+    check(!cache.lookup(rawTs, k), "replayQueryCache clears slot synchronously on COM Release (ABA-safe)");
+    // Verify gpuTimingCensusScopeEnd attributes its disjoint End to GpuCensus, not Other.
+    check(gpuTimingBind(d.dev.Get(), d.ctx.Get()), "census owner tag: bind WARP timing owner");
+    const GpuQueryCounts before = gpuQueryCountsNow();
+    const uint64_t now = GetTickCount64();
+    check(gpuTimingCensusScopeEnsure(d.ctx.Get(), now), "census owner tag: ensure scope");
+    gpuTimingCensusScopeEnd(d.ctx.Get(), now);
+    const GpuQueryCounts after = gpuQueryCountsNow();
+    check(after.ends[static_cast<size_t>(GpuQueryOwner::GpuCensus)] == before.ends[static_cast<size_t>(GpuQueryOwner::GpuCensus)] + 1u &&
+              after.ends[static_cast<size_t>(GpuQueryOwner::Other)] == before.ends[static_cast<size_t>(GpuQueryOwner::Other)],
+          "gpuTimingCensusScopeEnd counts under GpuCensus, not Other");
+    gpuTimingShutdown(d.ctx.Get());
+}
+void run(){Runtime runtime;Device device(runtime);policyCases(device,runtime);frameDriverCases(device);controllerCases(device,runtime);nativeWork(device);nativeFrameWork(device);hdrDrawRouteCases(device);hdrSeedProbeCases(device);replayQueryCacheCases(device);std::printf("PASS: %u shared GPU timer lifecycle checks\n",checks);}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {

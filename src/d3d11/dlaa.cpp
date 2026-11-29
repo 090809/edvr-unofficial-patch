@@ -218,8 +218,11 @@ void pollTimingRing(ID3D11DeviceContext* ctx) {
     }
 }
 
+uint32_t g_timingStride = 0;
 int acquireQuerySlot(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     if (!ctx || !dev) return -1;
+    // Sample 1-in-16 stereo eye pairs (2 consecutive calls every 32) to stay below NVIDIA's 32-query mid-frame pushbuffer cliff.
+    if ((g_timingStride++ & 31u) >= 2u) return -1;
     if (!gpuTimingAccepts(ctx) && !gpuTimingBind(dev, ctx)) return -1;
     for (int i = 0; i < kQueryRing; ++i) {
         QuerySlot& q = g_qring[i];

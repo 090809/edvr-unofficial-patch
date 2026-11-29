@@ -4319,7 +4319,8 @@ void concoursePaneVrBakeCapture(const float origin[3], const float faces[5][9], 
         g_diffGroups.clear();
         g_diffGroupsDropped = 0;
     }
-    g_vrDiffOn.store(true, std::memory_order_release);   // TEMPORARY (H62 instrument, Flight 54)
+    // TEMPORARY (H62 instrument, Flight 54): retired from default-on VR bake path (avoid ~45 us/frame draw diff + Present sort spike).
+    g_vrDiffOn.store(false, std::memory_order_release);
     Log::get().note("concourse bake: vr: capture: origin %.2f %.2f %.2f, faces 0x%X, near %.0f m, the room's cut %.0f m (nearer is not written), the people left out; a frame is taken "
                     "when its eye is within %.1f m of the origin and looks within %.0f degrees of a face",
                     static_cast<double>(origin[0]), static_cast<double>(origin[1]), static_cast<double>(origin[2]), mask, static_cast<double>(nearM), static_cast<double>(cutM),

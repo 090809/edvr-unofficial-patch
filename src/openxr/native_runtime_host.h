@@ -3942,7 +3942,7 @@ class NativeRuntimeHost : public SystemSource, public FrameSink, public Composit
   // WaitGetPoses, no frame open. True when the origin moved (the caller gives up this frame's pose update, as the intro recentre always did).
   bool seatPoll() {
     if(GetCurrentThreadId()!=ownerThread)return false;
-    headTrackSample();   // F87h (read only)
+    // F87h (read only) retired from default WaitGetPoses path to avoid an extra xrLocateSpace IPC every frame.
     seatEnsureLoaded();
     const uint64_t now=GetTickCount64();
     if(!seatRefsTraced)seatTraceReferenceSpaces();

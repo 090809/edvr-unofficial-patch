@@ -38,6 +38,7 @@
 #include "flat_weapon_footprint.h"
 #include "flat_overlay_layer.h"
 #include "flat_replay_query_tracker.h"
+#include "flat_replay_query_cache.h"
 #include "flat_replay_query_reject.h"
 #include "flat_untrusted_coverage.h"
 #include "flat_foreground_probe.h"
@@ -1517,34 +1518,51 @@ bool replayQueriesSafe(ID3D11DeviceContext* ctx) {
     auto* entry=observer.find(ctx);
     return !observer.overflow && entry && entry->tracker.safe();
 }
+FlatReplayQueryKindCache& replayQueryKindCache() noexcept {
+    // Process-lifetime storage so D3D11 teardown watchers never touch a destroyed cache.
+    alignas(FlatReplayQueryKindCache) static unsigned char storage[sizeof(FlatReplayQueryKindCache)];
+    static auto* cache = new (storage) FlatReplayQueryKindCache();
+    return *cache;
+}
 FlatReplayQueryTracker::Kind replayQueryKind(ID3D11Asynchronous* async) {
     if (!async) return FlatReplayQueryTracker::Kind::Unknown;
+    auto& cache = replayQueryKindCache();
+    FlatReplayQueryTracker::Kind cached = FlatReplayQueryTracker::Kind::Unknown;
+    if (cache.lookup(async, cached)) return cached;
     Ptr<ID3D11Query> query;
-    if (FAILED(async->QueryInterface(IID_PPV_ARGS(&query))))
-        return FlatReplayQueryTracker::Kind::Unknown;
-    D3D11_QUERY_DESC desc{}; query->GetDesc(&desc);
-    switch (desc.Query) {
-    case D3D11_QUERY_EVENT:
-    case D3D11_QUERY_TIMESTAMP:
-        return FlatReplayQueryTracker::Kind::EndOnly;
-    case D3D11_QUERY_TIMESTAMP_DISJOINT:
-        return FlatReplayQueryTracker::Kind::Timing;
-    case D3D11_QUERY_OCCLUSION:
-    case D3D11_QUERY_OCCLUSION_PREDICATE:
-    case D3D11_QUERY_PIPELINE_STATISTICS:
-    case D3D11_QUERY_SO_STATISTICS:
-    case D3D11_QUERY_SO_OVERFLOW_PREDICATE:
-    case D3D11_QUERY_SO_STATISTICS_STREAM0:
-    case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM0:
-    case D3D11_QUERY_SO_STATISTICS_STREAM1:
-    case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM1:
-    case D3D11_QUERY_SO_STATISTICS_STREAM2:
-    case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM2:
-    case D3D11_QUERY_SO_STATISTICS_STREAM3:
-    case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM3:
-        return FlatReplayQueryTracker::Kind::Count;
-    default: return FlatReplayQueryTracker::Kind::Unknown;
+    FlatReplayQueryTracker::Kind kind = FlatReplayQueryTracker::Kind::Unknown;
+    if (SUCCEEDED(async->QueryInterface(IID_PPV_ARGS(&query)))) {
+        D3D11_QUERY_DESC desc{}; query->GetDesc(&desc);
+        switch (desc.Query) {
+        case D3D11_QUERY_EVENT:
+        case D3D11_QUERY_TIMESTAMP:
+            kind = FlatReplayQueryTracker::Kind::EndOnly;
+            break;
+        case D3D11_QUERY_TIMESTAMP_DISJOINT:
+            kind = FlatReplayQueryTracker::Kind::Timing;
+            break;
+        case D3D11_QUERY_OCCLUSION:
+        case D3D11_QUERY_OCCLUSION_PREDICATE:
+        case D3D11_QUERY_PIPELINE_STATISTICS:
+        case D3D11_QUERY_SO_STATISTICS:
+        case D3D11_QUERY_SO_OVERFLOW_PREDICATE:
+        case D3D11_QUERY_SO_STATISTICS_STREAM0:
+        case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM0:
+        case D3D11_QUERY_SO_STATISTICS_STREAM1:
+        case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM1:
+        case D3D11_QUERY_SO_STATISTICS_STREAM2:
+        case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM2:
+        case D3D11_QUERY_SO_STATISTICS_STREAM3:
+        case D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM3:
+            kind = FlatReplayQueryTracker::Kind::Count;
+            break;
+        default:
+            kind = FlatReplayQueryTracker::Kind::Unknown;
+            break;
+        }
     }
+    cache.store(async, kind);
+    return kind;
 }
 // The instrument (log only): why replayQueriesSafe said no. Read under the observer's lock, after the safety test already decided; the
 // decision itself is untouched. Returns the open count-bearing brackets' D3D11_QUERY codes (held objects read back with GetDesc) and the

@@ -230,7 +230,7 @@ void pollTimingRing(ID3D11DeviceContext* ctx) {
 }
 
 int acquireQuerySlot(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
-    if (!dev || !ctx) return -1;
+    if (g_timeLogged || !dev || !ctx) return -1;
     if (!gpuTimingAccepts(ctx) && !gpuTimingBind(dev, ctx)) return -1;
     for (int i = 0; i < kQueryRing; ++i) {
         QuerySlot& q = g_qring[i];
@@ -836,6 +836,10 @@ void sharpenPassShutdown() {
     }
     releaseDeviceState();
     if (g_owner) { g_owner->Release(); g_owner = nullptr; }
+    g_timeCount = 0;
+    g_timeSum = 0.0;
+    g_timeMax = 0.0;
+    g_timeLogged = false;
 }
 
 void sharpenPassDeviceResetOffForTest(bool off) {
@@ -843,6 +847,10 @@ void sharpenPassDeviceResetOffForTest(bool off) {
     releaseDeviceState();
     if (g_owner) { g_owner->Release(); g_owner = nullptr; }
     g_deviceChanges = 0;
+    g_timeCount = 0;
+    g_timeSum = 0.0;
+    g_timeMax = 0.0;
+    g_timeLogged = false;
 }
 
 namespace {
