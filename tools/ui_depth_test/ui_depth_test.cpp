@@ -281,6 +281,41 @@ int main(int argc, char** argv) {
         detail::g_uiDepthStoodDown = false; detail::g_uiDepthOn = false;
         classifiermemo::invalidate(g_eyeMemo);
     }
+
+    // Opt1: inline uiDepthIsExcluded and uiDepthEyeDrawMemoHitClean.
+    {
+        detail::g_uiDepthExcludeCount = 0;
+        detail::g_uiDepthExclude[detail::g_uiDepthExcludeCount++] = kNullPsMesh;
+        check(uiDepthIsExcluded(kNullPsMesh), "uiDepthIsExcluded: matches kNullPsMesh inline");
+        check(!uiDepthIsExcluded(0xEB5234DB6ADB491Dull) && !uiDepthIsExcluded(0),
+              "uiDepthIsExcluded: declines world-mesh VS and hash 0");
+
+        rigfake::on = true;
+        detail::g_uiDepthOn = true;
+        detail::g_uiDepthStoodDown = false;
+        rigfake::eyeKey = 42;
+        detail::g_uiDepthDrawClean = false;
+        classifiermemo::invalidate(g_eyeMemo);
+        check(!uiDepthEyeDrawMemoHitClean(42), "uiDepthEyeDrawMemoHitClean: misses when memo empty");
+        classifiermemo::store(g_eyeMemo, classifiermemo::Key{42, g_classifierEpoch}, classifiermemo::Exit::kPlainDecline);
+        check(!uiDepthEyeDrawMemoHitClean(42), "uiDepthEyeDrawMemoHitClean: misses while g_uiDepthDrawClean is false");
+        detail::g_uiDepthDrawClean = true;
+        check(uiDepthEyeDrawMemoHitClean(42), "uiDepthEyeDrawMemoHitClean: hits inline after clean plain decline");
+        check(!uiDepthEyeDrawMemoHitClean(43), "uiDepthEyeDrawMemoHitClean: misses when eye key moves");
+        ++g_classifierEpoch;
+        check(!uiDepthEyeDrawMemoHitClean(42), "uiDepthEyeDrawMemoHitClean: misses when classifier epoch bumps");
+        classifiermemo::store(g_eyeMemo, classifiermemo::Key{42, g_classifierEpoch}, classifiermemo::Exit::kPlainDecline);
+        detail::g_uiDepthDrawClean = true;
+        detail::g_uiDepthStoodDown = true;
+        check(!uiDepthEyeDrawMemoHitClean(42), "uiDepthEyeDrawMemoHitClean: misses when stood down");
+        detail::g_uiDepthStoodDown = false;
+        detail::g_uiDepthOn = false;
+        check(!uiDepthEyeDrawMemoHitClean(42), "uiDepthEyeDrawMemoHitClean: misses when uiDepth off");
+        detail::g_uiDepthDrawClean = false;
+        classifiermemo::invalidate(g_eyeMemo);
+        rigfake::on = false;
+    }
+
     // viewIsSurface (item 5 restored its callers to call it directly): its answer is the view memo's plus the resolve, over fills, puts for other keys that evict, and a
     // recycled address that now holds another shape.
     {
@@ -704,6 +739,21 @@ o.pos=float4((p*float2(2,-2)+float2(-1,1))*v.x,abs(v.x),v.x);o.tc0=p;return o;}
         // could only have missed two empty maps.
         g_holoMotion[1]=HoloMotion{};detail::g_holoGeometryTracked.store(true);uiDepthFrameBoundary(ctx.Get());
         check(!detail::g_holoGeometryTracked.load(),"write guard stands down with no corona geometry tracked");
+
+        // Direct call to uiDepthMotionResourceWrittenImpl respects g_holoGeometryTracked for non-null resource
+        // while keeping nullptr invalidation functional when g_uiDepthOn is true.
+        {
+            const bool prevOn = detail::g_uiDepthOn;
+            detail::g_uiDepthOn = true;
+            detail::g_holoGeometryTracked.store(false, std::memory_order_relaxed);
+            static char dummyRes[4]{};
+            uiDepthMotionResourceWrittenImpl(reinterpret_cast<ID3D11Resource*>(dummyRes), 0, 1);
+            uiDepthMotionResourceWrittenImpl(nullptr, 0, 1);
+            detail::g_uiDepthOn = prevOn;
+            check(!detail::g_holoGeometryTracked.load(std::memory_order_relaxed),
+                  "uiDepthMotionResourceWrittenImpl: non-null guard leaves untracked state clean");
+        }
+
         auto code=compile(kOrbitalCoverageVs,"vs_5_0");hr(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&g_orbitalVs));
         D3D11_INPUT_ELEMENT_DESC elements[]={{"POSTANGENT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},{"OSTOWST",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,0,D3D11_INPUT_PER_INSTANCE_DATA,1},{"OSTOWSR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,16,D3D11_INPUT_PER_INSTANCE_DATA,1},{"OSTOWSS",0,DXGI_FORMAT_R32G32B32_FLOAT,1,32,D3D11_INPUT_PER_INSTANCE_DATA,1},{"COLOUR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,44,D3D11_INPUT_PER_INSTANCE_DATA,1}};
         ComPtr<ID3D11InputLayout> layout;hr(dev->CreateInputLayout(elements,5,code->GetBufferPointer(),code->GetBufferSize(),&layout));

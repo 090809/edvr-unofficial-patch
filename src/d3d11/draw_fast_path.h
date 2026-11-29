@@ -50,4 +50,44 @@ inline bool bindShadowsSkipped(bool aaOff, bool engineVelocityLive) {
     return aaOff && !engineVelocityLive;
 }
 
+// Pure decision for the VR DrawIndexedInstanced world-mesh bypass when the draw gate is open
+// (e.g. DLSS / temporal AA ON). Every term is evaluated in vscreen.cpp's tryWorldMeshBypassX and
+// mirrored by aa_off_test so the bypass contract has one owner.
+struct WorldBypassInputs {
+    bool ownerCtx;             // self == s->ownerCtx
+    bool gateWanted;           // drawGateWanted() (AA-off closed gate already uses the AA-off path)
+    bool rtv0EyeValid;         // s->rtv0EyeGen == rtvGen && s->rtv0Eye
+    uint32_t indexCount;       // perInstance index count
+    uint32_t instances;        // instance count
+    bool panelSizeCheckActive; // panelCurveWants() || s->distanceEnabled (srv0IsPanelSized checks count <= 64)
+    bool vsBypassAllowed;      // vsMayBypassWorld(bindingVsMayWant())
+    bool depthProbeReady;      // !depthProbeWanted() || (depthProbeCanFastDraw(dsv0) && !depthProbeEyeDrawNeedsNote(dsv0))
+    bool uiDepthCleanHit;      // !uiDepthWantsDraws() || uiDepthEyeDrawMemoHitClean(bindingEyeKeyGeneration())
+    bool uiLayerHdrSafe;       // !uiLayerIssueBlocked() && !uiLayerSeedDiagnostics() && !uiLayerCrispPending() && (!uiLayerLive() || targetKind == 1)
+    bool uiLayerOtherQuiet;    // !uiLayerWatching() || !uiLayerNoteOtherMayAct(count, rtvGen, dsvGen)
+    bool rigidDrawSettled;     // !temporalPassRigidDrawMayWant(0) || !glitchFrameIsSceneDraw(vs) || (dsv0 && dsv0 == rigidDoneDsv)
+    bool noActiveProbeOrFix;   // no active probe/census/skip/audit/clock/scrim/starGlow/turret/map/glass/sunglare-nomination/onFoot-fix
+};
+
+inline bool worldBypassTaken(const WorldBypassInputs& in) {
+    if (!in.ownerCtx || !in.gateWanted || !in.rtv0EyeValid) return false;
+    if (in.indexCount <= 6u || in.instances == 0u) return false;
+    if (in.panelSizeCheckActive && in.indexCount <= 64u) return false;
+    if (!in.vsBypassAllowed) return false;
+    if (!in.depthProbeReady || !in.uiDepthCleanHit) return false;
+    if (!in.uiLayerHdrSafe || !in.uiLayerOtherQuiet) return false;
+    if (!in.rigidDrawSettled || !in.noActiveProbeOrFix) return false;
+    return true;
+}
+
+// 1024-slot Fibonacci-hashed direct-mapped memo for hookedMap (matches ShaderMemo's
+// 1024-slot sizing and hash so frames mapping hundreds of buffers do not thrash a 64-slot table).
+constexpr size_t kMapMemoSlots = 1024;
+
+inline size_t mapMemoIndex(const void* res) noexcept {
+    static_assert(kMapMemoSlots == 1024, "the shift below takes 10 bits");
+    return static_cast<size_t>(
+        (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(res)) * 0x9E3779B97F4A7C15ull) >> 54);
+}
+
 }  // namespace edvr

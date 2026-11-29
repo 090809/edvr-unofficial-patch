@@ -530,6 +530,103 @@ void testDrawCallFlags() {
     check(wrong == 0, "reissues: over all 128 flag, owner and layered combinations a second issue is made exactly when its own flag and its conditions hold");
 }
 
+// Opt2a + MapMemo: VS-level world bypass table, pure bypass decision, and 1024-slot Fibonacci MapMemo hash.
+void testWorldBypassAndMapMemo() {
+    using namespace edvr;
+    // Hash 0 (unhashed / null VS) must set every bit and block bypass.
+    check(vsDrawFlagsByte(0) == kVsMayWantAllWithBypass, "world bypass: hash 0 sets all bits including kVsMayBlocksWorldBypass");
+    check(!vsMayBypassWorld(vsDrawFlagsByte(0)), "world bypass: hash 0 blocks world bypass");
+    check(kVsMayWantAll == 0x1Fu && kVsMayBlocksWorldBypass == 0x20u, "world bypass: kVsMayWantAll stays 0x1F and bypass block bit is 0x20");
+
+    // Every known fix / subscriber VS blocks world bypass (all 36 kExtra hashes + UI/holo/screen-motion families).
+    const uint64_t blockedVs[] = {
+        // Particle billboards & witchspace stars (7 transcriptions + 8 roll-free)
+        0xEB787F983BC1F5A3ull, 0x6041FD2D3D0164E1ull, 0x9F4BBCFCD3B68BC9ull, 0xBBAD1CA808E1E292ull,
+        0x9AEC596A2B036EA6ull, 0xAFBCD3ADB9092F78ull, 0x4BDE4DBF88C2BA27ull,
+        0x1B285CBC9F185D4Dull, 0x78F5F08D02EE38CCull, 0x1FBA99C4911D7ACFull, 0x2BF557356A28AA0Dull,
+        0xDB113566B6A59C5Bull, 0x68DDDEF04D9894AFull, 0xF7A6E916F14A3B1Aull, 0xF1502353BE051A2Dull,
+        // Night vision, RemLok visor, station sun skip, coat pack, intro composite, FSS/null-PS, celestial patch
+        0xFCF7BD2896751D96ull, 0xB553BB479B7C0B97ull, 0x7E38A6AA1269C901ull, 0x7B0DC42D383F694Cull,
+        0xEF103A7CB4A8369Aull, 0xB018D143700AB803ull, 0x72BDD292154158ADull,
+        // UI depth direct/smoke/planet/solar/ring/world-screen/GUI families
+        0x5E417E9DF2E7F9E6ull, 0x71DD9863DCFC0986ull, 0x4D516EF05C68FFA5ull, 0xB12F7A618E1BDE98ull,
+        0x889A5279E68F0672ull, 0x666EF0C4C616F67Eull, 0x1012E00B3CB44469ull, 0xA3E5D3FCBC1165F8ull,
+        // SRV turret families / gunner / radar / Galaxy Map panel C / concourse glass panes
+        0x2CECEC3065EF0D4Aull, 0x44DDCDEBAEA137D8ull, 0x5DAD41AA66757CE3ull, 0x4EDE4BC9003BE352ull,
+        0x5B0068AF5630F96Bull, 0x98397963AAEC45D3ull,
+        // Space dust, orbit lines, supercruise bars, UI layer families, holo depth, screen motion
+        0x9BFC7FD232328391ull, 0xE904D334BC8B11EAull, 0xC7FA0C0F5DD49180ull, 0xA47A3315FFF5E2E4ull,
+        kUiVsPanel, kUiVsLoader, kUiVsScopeMark, kUiVsOnFootHudA, kUiVsOnFootHudB,
+        kHoloPanel, kHoloWorldMarkers[0], kHoloFamiliesBuiltIn[0],
+        kScreenMotionRecognizePair.vs, kScreenMotionUiPairs[0].vs,
+    };
+    unsigned blockedMisses = 0;
+    for (uint64_t vs : blockedVs) {
+        if (vsMayBypassWorld(vsDrawFlagsByte(vs))) ++blockedMisses;
+    }
+    check(blockedMisses == 0, "world bypass: every known fix/subscriber VS blocks world bypass");
+
+    // Known world-mesh VS (including offscreen-only weapon-motion shared VS 0xAACFDCF2FB9AD809) allow bypass.
+    const uint64_t allowedVs[] = {
+        0xEB5234DB6ADB491Dull, 0x5B4D8E894EEDA8B4ull, 0xDE545DC8EE4FBB87ull,
+        0xAACFDCF2FB9AD809ull, 0x61AE8EB05FDC18DDull,
+    };
+    unsigned allowedMisses = 0;
+    for (uint64_t vs : allowedVs) {
+        if (!vsMayBypassWorld(vsDrawFlagsByte(vs))) ++allowedMisses;
+    }
+    check(allowedMisses == 0, "world bypass: main world-mesh VS allow eye-pass bypass (offscreen weapon-motion bit does not block eye bypass)");
+
+    // Pure WorldBypassInputs contract: every guard bit blocks bypass when flipped.
+    const WorldBypassInputs base{
+        true, true, true, 120u, 1u, false, true, true, true, true, true, true, true
+    };
+    check(worldBypassTaken(base), "world bypass: steady eligible world draw takes bypass");
+    auto checkBlocks = [&](auto mutate, const char* msg) {
+        WorldBypassInputs x = base;
+        mutate(x);
+        check(!worldBypassTaken(x), msg);
+    };
+    checkBlocks([](WorldBypassInputs& x) { x.ownerCtx = false; }, "world bypass: foreign context declines");
+    checkBlocks([](WorldBypassInputs& x) { x.gateWanted = false; }, "world bypass: closed gate declines (uses AA-off path)");
+    checkBlocks([](WorldBypassInputs& x) { x.rtv0EyeValid = false; }, "world bypass: non-eye or stale RTV0 declines");
+    checkBlocks([](WorldBypassInputs& x) { x.indexCount = 0; }, "world bypass: zero index count declines");
+    checkBlocks([](WorldBypassInputs& x) { x.indexCount = 6; }, "world bypass: count <= 6 quad declines");
+    checkBlocks([](WorldBypassInputs& x) { x.instances = 0; }, "world bypass: zero instances declines");
+    checkBlocks([](WorldBypassInputs& x) { x.panelSizeCheckActive = true; x.indexCount = 64; }, "world bypass: count <= 64 declines when panel curve or distance is active");
+    {
+        WorldBypassInputs x = base;
+        x.panelSizeCheckActive = true;
+        x.indexCount = 65;
+        check(worldBypassTaken(x), "world bypass: count > 64 still takes bypass when panel curve or distance is active");
+    }
+    checkBlocks([](WorldBypassInputs& x) { x.vsBypassAllowed = false; }, "world bypass: fix/UI VS declines");
+    checkBlocks([](WorldBypassInputs& x) { x.depthProbeReady = false; }, "world bypass: uncached depthProbe DSV declines");
+    checkBlocks([](WorldBypassInputs& x) { x.uiDepthCleanHit = false; }, "world bypass: uiDepth memo miss declines");
+    checkBlocks([](WorldBypassInputs& x) { x.uiLayerHdrSafe = false; }, "world bypass: kind-2 target / blocked UI layer declines");
+    checkBlocks([](WorldBypassInputs& x) { x.uiLayerOtherQuiet = false; }, "world bypass: active after-UI watch on unverified target declines");
+    checkBlocks([](WorldBypassInputs& x) { x.rigidDrawSettled = false; }, "world bypass: unsettled rigid scene draw declines");
+    checkBlocks([](WorldBypassInputs& x) { x.noActiveProbeOrFix = false; }, "world bypass: active probe or fix declines");
+
+    // 1024-slot Fibonacci MapMemo hash: range check and low collision on stride-64 heap pointers.
+    check(kMapMemoSlots == 1024u, "mapMemo: sized to 1024 slots");
+    bool seen[kMapMemoSlots] = {};
+    unsigned distinct64 = 0, distinct256 = 0;
+    bool inRange = true;
+    for (uintptr_t i = 0; i < 256; ++i) {
+        const void* ptr = reinterpret_cast<const void*>(uintptr_t(0x10000000u) + i * 64u);
+        const size_t idx = mapMemoIndex(ptr);
+        if (idx >= kMapMemoSlots) { inRange = false; continue; }
+        if (!seen[idx]) {
+            seen[idx] = true;
+            ++distinct256;
+            if (i < 64) ++distinct64;
+        }
+    }
+    check(inRange, "mapMemo: mapMemoIndex always lands within [0, 1024)");
+    check(distinct64 == 64u && distinct256 >= 200u, "mapMemo: Fibonacci hash spreads stride-64 addresses without 64-slot wrap thrash");
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--dry-run") == 0) {
         std::puts("aa_off_test: dry run, nothing written");
@@ -555,6 +652,7 @@ int main(int argc, char** argv) {
     testMemoRun();
     testVsMayWant();
     testDrawCallFlags();
+    testWorldBypassAndMapMemo();
     std::printf("aa_off_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

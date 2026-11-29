@@ -488,7 +488,7 @@ struct State : DrawHot {
             void*    ptr = nullptr;
             uint64_t hash = 0;
             uint32_t gen = 0;   // the registry's generation at the lookup
-            uint8_t  mayWant = kVsMayWantAll;   // vsMayWantByte(hash), computed at the lookup (read for the vertex shader memo only)
+            uint8_t  mayWant = kVsMayWantAllWithBypass;   // vsDrawFlagsByte(hash), computed at the lookup (read for the vertex shader memo only)
         };
         Entry e[kSlots] = {};
     };
@@ -500,13 +500,17 @@ struct State : DrawHot {
     uint64_t auditNoted = 0, auditNoteMs = 0;
     uint64_t auditLastShadow = 0, auditLastGet = 0;
     uint64_t vsSets = 0, vsSetsNoHash = 0, psSets = 0, psSetsNoHash = 0;
-    // The Map hook's memo of a resource's kind and size by address (hookedMap
-    // says why), 64 slots direct-mapped.
+    // The Map hook's memo of a resource's kind, size and structured stride by address
+    // (hookedMap says why), 1024 slots Fibonacci-hashed (draw_fast_path.h).
     struct MapMemo {
         void*    res = nullptr;
         uint32_t byteWidth = 0;
+        uint32_t stride = 0;
     };
-    MapMemo mapMemo[64];
+    MapMemo mapMemo[kMapMemoSlots];
+    // Per-frame rigid-draw DSVs already settled for temporalPassNoteRigidDraw (cleared at vScreenFrameBoundary).
+    void* rigidDoneDsv[2] = {nullptr, nullptr};
+    bool  rigidDoneAll = false;
     PFN_Draw                 realDraw = nullptr;
     PFN_DrawAuto             realDrawAuto = nullptr;
     PFN_DrawIndexed          realDrawIndexed = nullptr;
@@ -2111,7 +2115,7 @@ DrawVerdict beginPanelOverride(ID3D11DeviceContext* self, char kind, UINT count,
         }
     }
 
-    s->glareClamp = 0;
+    if (s->glareClamp) s->glareClamp = 0;
     if (foreignContext(self)) {
         noteForeignDraw(self);
         // Round seventeen: recorded before the decline, every token read
@@ -2295,8 +2299,8 @@ DrawVerdict beginPanelOverride(ID3D11DeviceContext* self, char kind, UINT count,
     // and, while nothing arms the probe, not even the call (depthProbeWanted
     // is the note's own first test, inline).
     if (depthProbeWanted()) {
-        depthProbeNoteDraw(self, bindingGet(BindSlot::Dsv0), s->rtv0Eye,
-                           bindingGet(BindSlot::Rtv0) == nullptr);
+        depthProbeNoteDrawFast(self, bindingGet(BindSlot::Dsv0), s->rtv0Eye,
+                               bindingGet(BindSlot::Rtv0) == nullptr);
     }
     if (!s->rtv0Eye) {
         if (screenMotionLive()) screenMotionSource(self,s->panelW?s->panelW:1920,s->panelH?s->panelH:1080);
@@ -2427,7 +2431,7 @@ DrawVerdict beginPanelOverride(ID3D11DeviceContext* self, char kind, UINT count,
             const ResourceInfo* wp = rtv0Resolved(s);
             if (wp && wp->isTexture2D &&
                 wakePulseSkips(self, kind, count, wp->a, wp->b,
-                               s->qsStartIndex, s->qsBaseVertex)) {
+                               args.start, args.base)) {
                 return DrawVerdict::kSkip;
             }
         }
@@ -2543,13 +2547,16 @@ DrawVerdict beginPanelOverride(ID3D11DeviceContext* self, char kind, UINT count,
     // or a named family drawn straight into the eye, writes its depth. A
     // flag and not a verdict, so it composes with whatever claims the draw
     // below; forwardWithVerdict's scope consumes it.
-    if (uiDepthWantsDraws()) {
-        flags.uiDepth = uiDepthOnEyeDraw(self,
-            {kind,count,instances,args.start,args.base,args.startInstance});
-        flags.composite = uiDepthDrawSampledSurface();
-        // The pending coverage flags this classification may have set, this draw's own (build 6, #184): forwardWithVerdict tests these, not the module's copy.
-        flags.planetPending = uiDepthPlanetPending();
-        flags.worldScreenPending = uiDepthWorldScreenPending();
+    if (!((!uiDepthHologramWantsDraws() || vsMaySkip(bindingVsMayWant(), kVsMayHoloDepth)) &&
+          uiDepthEyeDrawMemoHitClean(bindingEyeKeyGeneration()))) {
+        if (uiDepthWantsDraws()) {
+            flags.uiDepth = uiDepthOnEyeDraw(self,
+                {kind,count,instances,args.start,args.base,args.startInstance});
+            flags.composite = uiDepthDrawSampledSurface();
+            // The pending coverage flags this classification may have set, this draw's own (build 6, #184): forwardWithVerdict tests these, not the module's copy.
+            flags.planetPending = uiDepthPlanetPending();
+            flags.worldScreenPending = uiDepthWorldScreenPending();
+        }
     }
     // The generic hologram/icon depth pass (ui_depth.h): its own family
     // list, checked independently of the classification above.
@@ -2642,7 +2649,7 @@ DrawVerdict beginPanelOverride(ID3D11DeviceContext* self, char kind, UINT count,
     // and with the probe off the call per eye draw only returned (63
     // innermost samples of the 1355-frame parked-5 window, all prologue,
     // test and epilogue).
-    if (objectProbeWantsDraws())
+    if (objectProbeWantsDraws() && objectProbeEyeDrawNeedsCall(kind, instances))
         objectProbeOnEyeDraw(self, kind, count, instances, args.startInstance,args.start,args.base);
 
     // The suppression probe, after the census so a census taken while probing
@@ -3450,7 +3457,7 @@ void STDMETHODCALLTYPE hookedOMSetBlendState(ID3D11DeviceContext* self, ID3D11Bl
 // answer a consumer cannot tell from "no shader".
 uint64_t shaderHashMemo(State::ShaderMemo& m, void* shader, uint8_t* mayWant = nullptr) {
     if (!shader) {
-        if (mayWant) *mayWant = kVsMayWantAll;
+        if (mayWant) *mayWant = kVsMayWantAllWithBypass;
         return 0;
     }
     // Fibonacci hashing: the top 10 bits of the pointer times 2^64/phi, so
@@ -3465,7 +3472,7 @@ uint64_t shaderHashMemo(State::ShaderMemo& m, void* shader, uint8_t* mayWant = n
         e.ptr = shader;
         e.gen = gen;
         e.hash = lookupShaderHash(shader);
-        e.mayWant = vsMayWantByte(e.hash);
+        e.mayWant = vsDrawFlagsByte(e.hash);
     }
     if (mayWant) *mayWant = e.mayWant;
     return e.hash;
@@ -3476,7 +3483,7 @@ void STDMETHODCALLTYPE hookedVSSetShader(ID3D11DeviceContext* self, ID3D11Vertex
     if (g_flatComputeInternal) { g_state->realVSSetShader(self, vs, ci, n); return; }
     if (!foreignContext(self)) flatIssueEpochBumpStage();
     if (!foreignContext(self)) {
-        uint8_t mayWant = kVsMayWantAll;
+        uint8_t mayWant = kVsMayWantAllWithBypass;
         const uint64_t h = shaderHashMemo(g_state->vsMemo, vs, &mayWant);
         bindingSetShader(BindSlot::Vs, vs, h);
         bindingSetVsMayWant(mayWant);
@@ -3697,6 +3704,9 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
     if (mapData0 && type != D3D11_MAP_READ && mapui::systemOpen()) mapui::bodyConstantsMapped(res, mapped->pData);
     // Only the one buffer we care about, so this is a pointer compare on a very
     // hot path and nothing more.
+    bool knownBufDesc = false;
+    uint32_t knownBufBytes = 0;
+    uint32_t knownBufStride = 0;
     if (mapSub0 && res == s->compositeCb) {
         if (!runtimeVrProfile()) flatRuntimeMapBounceNoteKind(res,true);
         // GetType FIRST here too, for the reason spelled out in the branch below.
@@ -3711,13 +3721,25 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
         // warning and the fix; this one carried neither. mapBufferDesc asks
         // GetType first for every caller.
         UINT byteWidth = 0;
-        if (mapBufferDesc(res, &byteWidth)) {
+        UINT stride = 0;
+        if (mapBufferDesc(res, &byteWidth, &stride)) {
+            knownBufDesc = true;
+            knownBufBytes = byteWidth;
+            knownBufStride = stride;
             if (byteWidth <= sizeof(s->shadow)) {
                 s->mappedResource = res;
                 s->mappedData = mapped->pData;
                 s->mappedBytes = byteWidth;
             }
         } else {
+            knownBufDesc = true;
+            knownBufBytes = 0;
+            knownBufStride = 0;
+            State::MapMemo& stale = s->mapMemo[mapMemoIndex(res)];
+            if (stale.res == res) {
+                stale.byteWidth = 0;
+                stale.stride = 0;
+            }
             // The address is no longer our buffer. Forget it so the next
             // composite draw can learn the real one.
             s->compositeCb = nullptr;
@@ -3734,17 +3756,19 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
         // buffer description (mapBufferDesc's, which asks GetType first). That
         // is a stack smash, and it brought the whole process down on the
         // first frame.
-        // The kind and size, memoised by address: a Map a draw at three
-        // thousand draws paid the two COM calls each for a detector that
-        // wants one buffer (the review of 2026-09-09: up to 0.4 ms a frame).
-        // A recycled address gives the detector one wrong size for one
-        // observe, which it survives.
-        State::MapMemo& mm = s->mapMemo[(reinterpret_cast<uintptr_t>(res) >> 6) & 63];
+        // The kind, size and structured stride, memoised by address in 1024
+        // Fibonacci-hashed slots (draw_fast_path.h): avoids repeated COM calls
+        // and 64-slot thrash when frames map hundreds of buffers.
+        State::MapMemo& mm = s->mapMemo[mapMemoIndex(res)];
         if (mm.res != res) {
             mm.res = res;
             mm.byteWidth = 0;
-            mapBufferDesc(res, &mm.byteWidth);   // stays 0 for a texture
+            mm.stride = 0;
+            mapBufferDesc(res, &mm.byteWidth, &mm.stride);   // stays 0 for a texture
         }
+        knownBufDesc = true;
+        knownBufBytes = mm.byteWidth;
+        knownBufStride = mm.stride;
         if (!runtimeVrProfile()) flatRuntimeMapBounceNoteKind(res,mm.byteWidth != 0);
         if (mm.byteWidth && glitchFrameWantsBuffer(mm.byteWidth)) {
             s->camResource = res;
@@ -3760,7 +3784,8 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
     // pointer compares while live, one relaxed load while not.
     if (mapData0 && type != D3D11_MAP_READ) engineVelocityResourceMapped(res, mapped->pData, static_cast<int>(type));
     // F44 (TEMPORARY instrument, fix.native_on_foot_marker_probe): a watched t33 pool's mapped pointer and map type (two loads while off).
-    if (mapData0 && type != D3D11_MAP_READ && nativeOnFootMarkerProbeLive()) nativeOnFootMarkerProbeMap(res, mapped->pData, static_cast<int>(type));
+    if (mapData0 && type != D3D11_MAP_READ && nativeOnFootMarkerProbeLive())
+        nativeOnFootMarkerProbeMap(res, mapped->pData, static_cast<int>(type), knownBufDesc, knownBufBytes, knownBufStride);
     // The billboard loan's target, independent of the chain above on
     // purpose: the buffer the glare train reads may BE the composite's or
     // the camera's, and must not steal either shadow's slot. Pointer compare
@@ -4730,7 +4755,8 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
     // shown to it: the tonemap READS the HDR target the HUD families were
     // taken from, which is exactly what the re-issue re-points -- not a post
     // pass to name.
-    if (!uiLayer && owner && uiLayerWatching() && !uiLayerCrispPending()) {
+    if (!uiLayer && owner && uiLayerWatching() && !uiLayerCrispPending() &&
+        uiLayerNoteOtherMayAct(count, bindingGeneration(BindSlot::Rtv0), bindingGeneration(BindSlot::Dsv0))) {
         // rc-since-rc2 review F4: the retry preserves the original decision's
         // exclusions -- the shader exclusion (ui_depth's list, as
         // uiLayerFamilyOf reads it) and the held world-screen identity (the
@@ -5967,6 +5993,93 @@ void STDMETHODCALLTYPE hookedDrawInstanced(ID3D11DeviceContext* self, UINT perIn
     if (starGlow && vrStarGlowAfterMayAct()) starGlowAfterDraw(self, 'N', perInstance, drawn, args, v);
     if (self == g_state->ownerCtx && pixelProbeLive(g_state)) pixelProbeAfterEye(g_state, self, perInstance, drawn, false);
 }
+// Opt2a: VR world-mesh bypass for DrawIndexedInstanced when the draw gate is open
+// (e.g. DLSS / temporal AA ON). Eligible eye-target world meshes with count > 6 skip
+// the 40-branch beginPanelOverride / forwardWithVerdict ladder while running every
+// required per-draw action (counts, depthProbe, holoDepth skip, engineVelocity,
+// GpuCensusAlteredScope, ConcoursePaneScope, mask counters, and DrawClock realCall).
+static __forceinline bool tryWorldMeshBypassX(ID3D11DeviceContext* self, UINT perInstance,
+                                              UINT instances, UINT startIndex, INT baseVertex,
+                                              UINT startInstance, DrawClock& clock) {
+    State* const s = g_state;
+    if (self != s->ownerCtx || !drawGateWanted()) return false;
+    const uint32_t rtvGen = bindingGeneration(BindSlot::Rtv0);
+    const uint32_t dsvGen = bindingGeneration(BindSlot::Dsv0);
+    void* const dsv0 = bindingGet(BindSlot::Dsv0);
+    void* const deskBack = desktopWindowBackIdentity();
+    const ResourceInfo* const deskRt = deskBack ? rtv0Resolved(s) : nullptr;
+    const bool deskSafe = !deskBack || !deskRt || deskRt->resource != deskBack;
+    const uint8_t mayWant = bindingVsMayWant();
+    const bool uiLive = uiLayerLive();
+    const bool depthWanted = depthProbeWanted();
+    const bool starGlowActive = vrStarGlowWanted() &&
+        (detail::g_vrStarGlowPending.load(std::memory_order_relaxed) || uiLayerHudGlowPending() || vrStarGlowAfterMayAct());
+    const bool sunglareMayNominate = perInstance > 10000u && sunglareWorldActive() &&
+        bindingGet(BindSlot::VsCb0) != nullptr && bindingGet(BindSlot::VsCb0) != s->sceneCbNominated;
+    const bool scrimMayMatch = scrimWantsDraws() && scrimWashShape('X', perInstance, instances) && !scrimWashSrv0Declines();
+    const bool rigidSettled = s->rigidDoneAll || !temporalPassWantsFssChrome() ||
+        !glitchFrameIsSceneDraw(bindingShaderHash(BindSlot::Vs)) ||
+        (dsv0 != nullptr && (dsv0 == s->rigidDoneDsv[0] || dsv0 == s->rigidDoneDsv[1]));
+    const WorldBypassInputs in{
+        /*ownerCtx*/ true,
+        /*gateWanted*/ true,
+        /*rtv0EyeValid*/ s->rtv0EyeGen == rtvGen && s->rtv0Eye,
+        /*indexCount*/ perInstance,
+        /*instances*/ instances,
+        /*panelSizeCheckActive*/ panelCurveWants() || s->distanceEnabled,
+        /*vsBypassAllowed*/ vsMayBypassWorld(mayWant),
+        /*depthProbeReady*/ !depthWanted || (depthProbeCanFastDraw(dsv0) && !depthProbeEyeDrawNeedsNote(dsv0)),
+        /*uiDepthCleanHit*/ !uiDepthWantsDraws() || uiDepthEyeDrawMemoHitClean(bindingEyeKeyGeneration()),
+        /*uiLayerHdrSafe*/ !uiLayerIssueBlocked() && !uiLayerSeedDiagnostics() && !uiLayerCrispPending() &&
+            !uiLayerMapRunHeld() && (!uiLive || uiLayerTargetKindAt(rtvGen) == 1),
+        /*uiLayerOtherQuiet*/ !uiLayerWatching() || !uiLayerNoteOtherMayAct(perInstance, rtvGen, dsvGen),
+        /*rigidDrawSettled*/ rigidSettled,
+        /*noActiveProbeOrFix*/ deskSafe && s->glareClamp == 0 && !s->curveThisDraw && !s->introCurveThisDraw &&
+            ((s->bindAuditSeq + 1u) & 1023u) != 0 &&
+            !s->quadSkipArmed && !quadProbeWants() &&
+            !(loaderPanelWants() && s->eyeDrawsLastFrame < kSceneEyeDraws) &&
+            !drawCensusArmed() && s->censusSkipCount == 0 && s->censusSkipRangeCount == 0 &&
+            !(objectProbeWantsDraws() && objectProbeEyeDrawNeedsCall('X', instances)) &&
+            !sunglareMayNominate && !scrimMayMatch && !starGlowActive &&
+            !pixelProbeLive(s) && !g_vrWorldWants && !vscreenFootprintWanted() &&
+            !cockpitGlassLegacyLive() && !cockpitGlassProbeLive() &&
+            !srvTurretHudWantsDraws() && !mapui::pointerOpen() &&
+            !concourseVrProbeToneArmed() && !concourseVrBakeToneArmed() && !concourseVrBakeSnapArmed() &&
+            !nativeOnFootSpawnLive() && !(nativeOnFootCoatPackLive() && nofoot::f157::countsMatch(perInstance, instances)) &&
+            !nativeOnFootBodyCullWanted() && !nativeOnFootMarkerFixPending() && !nativeOnFootLabelPending() &&
+            !flatTemporalCapturing() && !temporalPassWantsDraw()
+    };
+    if (!worldBypassTaken(in)) return false;
+    ++s->bindAuditSeq;
+    if (depthWanted) depthProbeNoteDrawFast(self, dsv0, true, false);
+    ++s->eyeDrawsThisFrame;
+    if (uiDepthHologramWantsDraws()) {
+        uiDepthHologramSkippedDraw();
+        maskNoteSkip(MaskSkip::HoloDepth);
+    }
+    engineVelocityBeforeDraw(self, true);
+    engineVelocityNoteSkinDraw(self, startInstance, instances);
+    maskNoteDraw();
+    if (uiLive) maskNoteSkip(MaskSkip::UiFamily);
+    const AlteredDraw altered(classifyAlteredDraw(true, true, engineVelocityDrawSubstituted(), false));
+    const int64_t r0 = clock.on ? qpcNow() : 0;
+    {
+        GpuCensusAlteredScope timed(self, altered);
+        ConcoursePaneScope pane(self, perInstance, startIndex, baseVertex, 'X', kConcoursePaneCalls);
+        if (!pane.withheld()) {
+            s->realDrawIndexedInstanced(self, perInstance, instances, startIndex, baseVertex, startInstance);
+            while (pane.nextMirrorPass())
+                s->realDrawIndexedInstanced(self, perInstance, instances, startIndex, baseVertex, startInstance);
+        }
+    }
+    if (clock.on) clock.realCall(r0);
+    if (screenMotionLive() && !uiLayerRedirecting() && !uiLayerWorldReissuePending()) {
+        maskNoteSkip(MaskSkip::ScreenUi);
+        maskNoteSkip(MaskSkip::ScreenRecognize);
+    }
+    return true;
+}
+
 void STDMETHODCALLTYPE hookedDrawIndexedInstanced(ID3D11DeviceContext* self,
                                                   UINT perInstance, UINT instances,
                                                   UINT startIndex, INT baseVertex,
@@ -6017,9 +6130,10 @@ void STDMETHODCALLTYPE hookedDrawIndexedInstanced(ID3D11DeviceContext* self,
     noteStaleForward(kSlotDrawIndexedInstanced, reinterpret_cast<const void*>(g_state->realDrawIndexedInstanced),
                      "DrawIndexedInstanced");
     DrawClock clock;
+    if (tryWorldMeshBypassX(self, perInstance, instances, startIndex, baseVertex, startInstance, clock)) return;
     // The sub-draw probe re-issues this draw from the verdict path, which
     // never sees these arguments. Stashed only while armed.
-    if (g_state->quadSkipArmed || quadProbeWants() || loaderPanelWants()) {
+    if (g_state->quadSkipArmed || quadProbeWants() || (loaderPanelWants() && g_state->eyeDrawsLastFrame < kSceneEyeDraws)) {
         g_state->qsIndexCount = perInstance;
         g_state->qsInstances = instances;
         g_state->qsStartIndex = startIndex;
@@ -6113,6 +6227,17 @@ void STDMETHODCALLTYPE hookedDrawIndexedInstanced(ID3D11DeviceContext* self,
                 ID3D11Buffer* scene=nullptr;self->VSGetConstantBuffers(1,1,&scene);
                 temporalPassNoteRigidDraw(temporalEye, scene, sceneVs);
                 if(scene)scene->Release();
+            }
+            if (recognisedScene) {
+                const bool passOn = temporalPassWantsFssChrome();
+                const bool w0 = passOn && temporalPassWantsRigidDraw(0);
+                const bool w1 = passOn && temporalPassWantsRigidDraw(1);
+                if (!w0 && !w1) {
+                    g_state->rigidDoneAll = true;
+                } else if (temporalEye >= 0 && temporalEye < 2 &&
+                           (!passOn || !temporalPassWantsRigidDraw(temporalEye))) {
+                    if (void* doneDsv = bindingGet(BindSlot::Dsv0)) g_state->rigidDoneDsv[temporalEye] = doneDsv;
+                }
             }
             // TEMPORARY (the concourse cull's VR bake, concourse_pane.h): while a bake runs, each eye's camera rows (VS b1 270..279) are copied on the GPU at its first
             // recognised scene draw of the frame. One relaxed load otherwise.
@@ -7818,6 +7943,9 @@ void vScreenFrameBoundary() {
     // glitchFrameBoundary, which closes the same frame.
     transitionFlashEyeBaseFrameBoundary(s->frameNo);
     s->eyeDrawsThisFrame = 0;
+    s->rigidDoneDsv[0] = nullptr;
+    s->rigidDoneDsv[1] = nullptr;
+    s->rigidDoneAll = false;
     ++s->frameNo;
 
     // The draw path's subscriber gate for the frame about to start. Forty
