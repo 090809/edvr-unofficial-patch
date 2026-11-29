@@ -664,13 +664,11 @@ namespace {
 
 std::wstring wineHomeConfigDir(const std::wstring& homeDir) {
     if (isAbsolutePosixPath(homeDir)) return joinPath(normalizeWinePosixPath(homeDir, true), L".config");
-    // WINEHOMEDIR is a DOS path. Reject drive-relative and rooted-but-unqualified paths.
-    if (homeDir.size() >= 3 && ((homeDir[0] >= L'A' && homeDir[0] <= L'Z') ||
-                               (homeDir[0] >= L'a' && homeDir[0] <= L'z')) &&
-        homeDir[1] == L':' && (homeDir[2] == L'\\' || homeDir[2] == L'/')) {
-        return joinPath(homeDir, L".config");
-    }
-    return {};
+    if (homeDir.empty() || homeDir.back() == L':') return {};
+    std::wstring dosHome = homeDir;
+    std::replace(dosHome.begin(), dosHome.end(), L'/', L'\\');
+    dosHome = hostHomeFromWineHomeDir(dosHome);
+    return dosHome.empty() ? std::wstring() : joinPath(dosHome, L".config");
 }
 
 }  // namespace
@@ -1622,9 +1620,12 @@ VrHeadsetReport resolveVrHeadsetStatus(const VrProbeInputs& in) {
             }
             return report;
         }
-        if (in.liveProbe.resultCode == kXrErrorRuntimeUnavailable ||
-            in.liveProbe.resultCode == kXrErrorFormFactorUnavailable ||
-            (in.underWine && in.liveProbe.resultCode == kXrErrorInstanceLost)) {
+        if (report.usesWineBridge && in.liveProbe.resultCode == kXrErrorRuntimeUnavailable) {
+            report.status = VrStatusKind::RuntimeUnverified;
+            if (activeServiceUp) report.mismatchRuntimeName = vrPlatformDisplayName(report.activePlatform);
+        } else if (in.liveProbe.resultCode == kXrErrorRuntimeUnavailable ||
+                   in.liveProbe.resultCode == kXrErrorFormFactorUnavailable ||
+                   (in.underWine && in.liveProbe.resultCode == kXrErrorInstanceLost)) {
             report.status = noHeadsetStatus;
         } else {
             report.status = VrStatusKind::Error;
@@ -1693,9 +1694,11 @@ VrHeadsetReport mergeStaticRefreshWithLive(const VrHeadsetReport& freshStatic, c
 
     // A Wine/Proton runtime process can outlast the headset connection. Static polls do not renew live evidence.
     constexpr ULONGLONG kLiveResultLifetimeMs = 30000;
+    const bool bridgeUnavailable = previous.status == VrStatusKind::RuntimeUnverified &&
+                                   previous.openXrResult == kXrErrorRuntimeUnavailable;
     if ((freshStatic.underWine && liveAgeMs >= kLiveResultLifetimeMs) ||
         (serviceIsActive && (previous.status == VrStatusKind::RuntimeInactive ||
-                             previous.status == VrStatusKind::RuntimeUnverified))) {
+                             (previous.status == VrStatusKind::RuntimeUnverified && !bridgeUnavailable)))) {
         return freshStatic;
     }
     VrHeadsetReport out = freshStatic;
@@ -1703,6 +1706,7 @@ VrHeadsetReport mergeStaticRefreshWithLive(const VrHeadsetReport& freshStatic, c
     out.status = previous.status;
     out.openXrResult = previous.openXrResult;
     out.activePlatform = previous.activePlatform;
+    if (bridgeUnavailable) out.mismatchRuntimeName = previous.mismatchRuntimeName;
     if (!previous.runtimeDisplayName.empty()) out.runtimeDisplayName = previous.runtimeDisplayName;
     if (!previous.runtimeVersion.empty()) out.runtimeVersion = previous.runtimeVersion;
     if (!previous.headsetName.empty() && !previous.headsetFromUsb) {

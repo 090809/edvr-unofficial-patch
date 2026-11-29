@@ -6588,7 +6588,7 @@ void testVrHeadsetDetection() {
             {L"XDG_CONFIG_DIRS", L"/etc/xdg"},
             {L"XDG_RUNTIME_DIR", L"/run/user/1000"},
             {L"HOME", L"not-an-absolute-path"},
-            {L"WINEHOMEDIR", L"Z:\\home\\player"},
+            {L"WINEHOMEDIR", L"\\??\\Z:\\home\\player"},
         };
         const auto wine = readWineOpenXrEnvironment([&](const wchar_t* key) {
             const auto value = environment.find(key);
@@ -6602,6 +6602,10 @@ void testVrHeadsetDetection() {
                   L"Z:\\pressure-vessel\\xdg\\openxr\\1\\active_runtime.json"} &&
                   wine.runtimeDir == L"/run/user/1000",
               "Wine selects the host XDG directories, the mapped home and a plain runtime-dir fallback");
+        const auto unmapped = linuxOpenXrManifestCandidates(L"", L"\\??\\unix\\home\\player", L"/etc/xdg");
+        check(unmapped == std::vector<std::wstring>{L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.x86_64.json",
+                                                  L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.json"},
+              "an unmapped NT Unix home adds no Windows-readable runtime candidate");
 
         const std::wstring dir = fresh("linux-openxr-selection");
         const std::wstring abi = P(dir, L"active_runtime.x86_64.json");
@@ -6813,6 +6817,18 @@ void testVrHeadsetDetection() {
         check(r.status == VrStatusKind::HeadsetUnverified && r.activePlatform == VrPlatform::Wivrn &&
                   r.runtimeDisplayName == L"WiVRn" && !r.runtimeMismatch,
               "Proton wineopenxr64.json with Linux host WiVRn hint classifies as WiVRn with wivrn-ipc active");
+
+        in.liveProbe = {true, true, false, false, false, -51, L"", L"", L""};
+        const VrHeadsetReport unavailable = resolveVrHeadsetStatus(in);
+        check(unavailable.status == VrStatusKind::RuntimeUnverified && unavailable.openXrResult == -51 &&
+                  unavailable.mismatchRuntimeName == L"WiVRn" &&
+                  evaluateVrLaunchPreflight(unavailable) == VrPreflightWarning::None,
+              "a visible WiVRn service does not imply standby when the Proton bridge cannot open its runtime");
+        const auto refreshed = mergeStaticRefreshWithLive(r, unavailable, 5000);
+        check(refreshed.status == VrStatusKind::RuntimeUnverified && refreshed.mismatchRuntimeName == L"WiVRn",
+              "a static refresh keeps the live runtime failure while its evidence is recent");
+        check(mergeStaticRefreshWithLive(r, refreshed, 30000).status == VrStatusKind::HeadsetUnverified,
+              "the bridge's live runtime failure expires under Proton");
     }
     {
         VrProbeInputs in;
