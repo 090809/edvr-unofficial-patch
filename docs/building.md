@@ -383,7 +383,8 @@ same bytes, and it removes older `ed-up-dlss-*.zip`, `ed-up-xess-*.zip` and `ed-
 ### Build the Linux installers locally
 
 After `package.bat` and manifest verification, build the `.deb` and `.flatpak`
-on Linux from the same checkout's `dist/` directory. `--release-dir` checks the
+on Linux from the same checkout's `dist/` directory. The checkout needs the
+managed Linux launcher wrapper. `--release-dir` checks the
 release version, launcher asset name, size, and SHA-256 against
 `ed-up-manifest-v3.json`. It verifies the manifest against the release keys
 when `ed-up-manifest-v3.json.sig` is present. The packager writes both installers to `dist/` by

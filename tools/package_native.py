@@ -581,13 +581,21 @@ def sha256sums_bytes(entries):
     return "".join("%s  %s\n" % (_sha256_file(path), name) for name, path in entries).encode("ascii")
 
 
+def linux_wrapper_members(root):
+    return [(root / "tools" / "install_proton.py", LAUNCHER_LINUX_WRAPPER),
+            (root / "tools" / LINUX_EPIC_LIBRARY, LINUX_EPIC_LIBRARY)]
+
+
+def managed_linux_wrapper_available(root):
+    wrapper = root / "tools" / "install_proton.py"
+    return wrapper.is_file() and b'INSTALLED_LAUNCHER_ENV = ' in wrapper.read_bytes()
+
+
 def _launcher_linux_members(root):
     """(source, archive name) of the launcher's Linux ZIP."""
     binary = root / "build" / LAUNCHER_LINUX_BINARY
-    native = [(binary, LAUNCHER_LINUX_DESKTOP)] if binary.is_file() else []
-    return native + [(root / "build" / LAUNCHER_ASSET, LAUNCHER_ASSET),
-            (root / "tools" / "install_proton.py", LAUNCHER_LINUX_WRAPPER),
-            (root / "tools" / LINUX_EPIC_LIBRARY, LINUX_EPIC_LIBRARY),
+    native = [(binary, LAUNCHER_LINUX_DESKTOP)] if binary.is_file() and managed_linux_wrapper_available(root) else []
+    return native + [(root / "build" / LAUNCHER_ASSET, LAUNCHER_ASSET), *linux_wrapper_members(root),
             (root / LAUNCHER_LINUX_SH, LAUNCHER_LINUX_SH),
             (root / "release" / LAUNCHER_LINUX_PROTONTRICKS, LAUNCHER_LINUX_PROTONTRICKS),
             (root / "release" / LAUNCHER_LINUX_README, LAUNCHER_LINUX_README)]
@@ -601,7 +609,7 @@ def _validate_linux_launcher(path):
         raise ValueError("%s must be a Linux x86-64 ELF executable" % path)
 
 
-def _wrapper_missing_helpers(root, members):
+def wrapper_missing_helpers(root, members):
     """The modules of tools/ that tools/install_proton.py imports and the launcher's Linux ZIP does not
     carry, sorted. The wrapper runs from that ZIP with nothing else beside it, so a helper left out
     (epic_library, which it reads Epic's records through, is the one it has) would stop it on a
@@ -644,7 +652,9 @@ def package(root, version, no_dlss=False, dry_run=False):
     wrapper = (root / "tools" / "install_proton.py").read_bytes()
     if not wrapper.startswith(b"#!/usr/bin/env python3\n") or b"\r" in wrapper:
         raise ValueError("Linux launcher wrapper needs a Python 3 shebang and LF line endings")
-    helpers = _wrapper_missing_helpers(root, launcher_linux)
+    if linux_binary.is_file() and not managed_linux_wrapper_available(root):
+        print("[edup] optional Linux desktop entry point omitted; the managed Linux wrapper is unavailable")
+    helpers = wrapper_missing_helpers(root, launcher_linux)
     if helpers:
         raise ValueError("tools/install_proton.py imports %s, which the launcher's Linux ZIP does not carry: "
                          "add it to _launcher_linux_members" % ", ".join(helpers))
@@ -813,7 +823,8 @@ def self_test():
             source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(b"payload")
         (root / "tools").mkdir(exist_ok=True)
         wrapper_source = root / "tools" / "install_proton.py"
-        wrapper_source.write_bytes(b"#!/usr/bin/env python3\nprint('fixture')\n")
+        wrapper_fixture = b"#!/usr/bin/env python3\nINSTALLED_LAUNCHER_ENV = 'fixture'\nprint('fixture')\n"
+        wrapper_source.write_bytes(wrapper_fixture)
         epic_library_source = root / "tools" / LINUX_EPIC_LIBRARY
         epic_library_source.write_bytes(b"# Epic discovery fixture\n")
         launcher_sh_source = root / LAUNCHER_LINUX_SH
@@ -1020,6 +1031,10 @@ def self_test():
             # Each successful package can get a new manifest issuance time and checksum.
             old_archives[checksums] = checksums.read_bytes()
 
+            wrapper_source.write_bytes(b"#!/usr/bin/env python3\nprint('legacy fixture')\n")
+            assert LAUNCHER_LINUX_DESKTOP not in {name for _, name in _launcher_linux_members(root)}
+            wrapper_source.write_bytes(wrapper_fixture)
+
             for missing_file in (wrapper_source, epic_library_source, launcher_sh_source,
                                  launcher_protontricks_source, launcher_readme_source):
                 saved = missing_file.read_bytes()
@@ -1047,7 +1062,7 @@ def self_test():
                     raise AssertionError("CRLF Python wrapper accepted")
                 except ValueError as error:
                     assert "Linux launcher wrapper" in str(error), str(error)
-            wrapper_source.write_bytes(b"#!/usr/bin/env python3\nprint('fixture')\n")
+            wrapper_source.write_bytes(wrapper_fixture)
             # The wrapper runs from the ZIP with nothing else beside it: a module of tools/ that it imports and
             # the ZIP does not carry fails the packaging, naming the module.
             ghost = root / "tools" / "ghost_helper.py"
@@ -1060,9 +1075,9 @@ def self_test():
                 except ValueError as error:
                     assert "ghost_helper" in str(error) and "epic_library" not in str(error), str(error)
             ghost.unlink()
-            wrapper_source.write_bytes(b"#!/usr/bin/env python3\nprint('fixture')\n")
+            wrapper_source.write_bytes(wrapper_fixture)
             # And the real wrapper, against the real list, imports only what the ZIP carries.
-            assert _wrapper_missing_helpers(ROOT, _launcher_linux_members(ROOT)) == []
+            assert wrapper_missing_helpers(ROOT, _launcher_linux_members(ROOT)) == []
             assert "epic_library" in {Path(name).stem for _, name in _launcher_linux_members(ROOT)}
             launcher_sh_source.write_bytes(b"#!/bin/sh\r\nexit 0\r\n")
             for dry_run in (True, False):

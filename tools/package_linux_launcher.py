@@ -22,7 +22,8 @@ from xml.sax.saxutils import escape
 
 sys.dont_write_bytecode = True  # --dry-run must leave a clean checkout untouched.
 from gen_installer_rc import launcher_icon_png  # noqa: E402
-from package_native import LAUNCHER_ASSET, LAUNCHER_LINUX_WRAPPER, LINUX_EPIC_LIBRARY  # noqa: E402
+from package_native import (LAUNCHER_ASSET, linux_wrapper_members, managed_linux_wrapper_available,
+                            wrapper_missing_helpers)  # noqa: E402
 from sign_manifest import MANIFEST_NAME, SIGNATURE_NAME, header_keys, load_manifest, p256_verify, read_signature  # noqa: E402
 
 
@@ -75,8 +76,7 @@ def stage_application(destination, launcher_data, version, *, flatpak, timestamp
     library.mkdir(parents=True)
     (library / LAUNCHER_ASSET).write_bytes(launcher_data)
     (library / "desktop-app-id").write_text(APP_ID, encoding="ascii")
-    for source, name in ((ROOT / "tools/install_proton.py", LAUNCHER_LINUX_WRAPPER),
-                         (ROOT / "tools" / LINUX_EPIC_LIBRARY, LINUX_EPIC_LIBRARY),
+    for source, name in (*linux_wrapper_members(ROOT),
                          (ROOT / "release" / INSTALLER, INSTALLER),
                          (ROOT / "release" / DESKTOP_WINDOW, DESKTOP_WINDOW), (ROOT / "LICENSE", "LICENSE")):
         shutil.copyfile(source, library / name)
@@ -271,6 +271,11 @@ def package(exe, version, output, formats, dry_run, *, release_dir=None):
             timestamp = os.fstat(payload.fileno()).st_mtime_ns // 1_000_000_000
     if not launcher.startswith(b"MZ"):
         raise ValueError(f"expected the Windows launcher executable: {exe}")
+    if not managed_linux_wrapper_available(ROOT):
+        raise ValueError("the managed Linux wrapper is required to package installers")
+    helpers = wrapper_missing_helpers(ROOT, linux_wrapper_members(ROOT))
+    if helpers:
+        raise ValueError("the Linux wrapper's packaged modules are missing: " + ", ".join(helpers))
     timestamp = int(os.environ.get("SOURCE_DATE_EPOCH", timestamp))
     destinations = {}
     for kind in dict.fromkeys(formats):
@@ -319,6 +324,14 @@ def package(exe, version, output, formats, dry_run, *, release_dir=None):
 
 
 def self_test():
+    from contextlib import redirect_stderr
+    from io import StringIO
+    from unittest.mock import patch
+
+    def fixture_package(command):
+        with patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
+            return main(command)
+
     website_icon = (ROOT / "site/ed-up-launcher.png").read_bytes()
     assert website_icon[:8] == b"\x89PNG\r\n\x1a\n"
     assert int.from_bytes(website_icon[16:20], "big") == int.from_bytes(website_icon[20:24], "big") == 128
@@ -385,8 +398,7 @@ def self_test():
             assert runs_launcher(71, exe.stat(), proc=proc), "a namespace map can report a different device number"
             (process / "maps").write_bytes(os.fsencode(mapped + str(same_executable) + "\n"))
             assert not runs_launcher(71, exe.stat(), proc=proc), "a matching inode alone is insufficient"
-            wrapper = runpy.run_path(str(root / "native" / APP_DIR / LAUNCHER_LINUX_WRAPPER))
-            if "INSTALLED_LAUNCHER_ENV" in wrapper:
+            if managed_linux_wrapper_available(ROOT):
                 for package in ("native", "flatpak"):
                     installed_update_self_test(root / package / APP_DIR, root / f"{package} data",
                                                flatpak=package == "flatpak")
@@ -395,11 +407,13 @@ def self_test():
         if shutil.which("dpkg-deb"):
             output = root / "installers"
             command = ["0.23.0-rc1", "--launcher-exe", str(exe), "--output", str(output), "--format", "deb"]
-            assert main(command + ["--dry-run"]) == 0
+            with patch(__name__ + ".managed_linux_wrapper_available", return_value=False), redirect_stderr(StringIO()) as errors:
+                assert main(command + ["--dry-run"]) == 1 and "managed Linux wrapper" in errors.getvalue()
+            assert fixture_package(command + ["--dry-run"]) == 0
             assert not output.exists()
             previous_umask = os.umask(0o077)
             try:
-                assert main(command) == 0
+                assert fixture_package(command) == 0
             finally:
                 os.umask(previous_umask)
             deb = output / "ed-up-launcher-linux-0.23.0-rc1.deb"
@@ -409,7 +423,7 @@ def self_test():
             assert recommends == "zenity | kdialog, libxres1"
             subprocess.run(["dpkg", "--compare-versions", version, "lt", "0.23.0"], check=True)
             for tag, expected in (("0.23.0-rc-1", "0.23.0~rc-1-1"), ("0.23.0-rc.1", "0.23.0~rc.1")):
-                assert main([tag, *command[1:]]) == 0
+                assert fixture_package([tag, *command[1:]]) == 0
                 tagged = output / f"ed-up-launcher-linux-{tag}.deb"
                 assert subprocess.check_output(["dpkg-deb", "-f", str(tagged), "Version"], text=True).strip() == expected
                 subprocess.run(["dpkg", "--compare-versions", expected, "lt", "0.23.0"], check=True)
@@ -446,17 +460,19 @@ def self_test():
                 composer.write_text("#!/bin/sh\nexit 4\n", encoding="utf-8")
                 composer.chmod(0o700)
                 retry_output = root / "retry installers"
-                build = [sys.executable, __file__, "0.23.0", "--launcher-exe", str(exe), "--output", str(retry_output)]
-                env = dict(os.environ, PATH=str(failing_tools) + os.pathsep + os.environ.get("PATH", os.defpath))
-                dry_run = subprocess.run(build + ["--dry-run"], env=env, capture_output=True, text=True, check=False)
-                assert dry_run.returncode == 1 and "install AppStream Compose" in dry_run.stderr, dry_run.stderr
-                assert not retry_output.exists()
-                composer.write_text('#!/bin/sh\n[ "$1" = validate ] && exit 0\n'
-                                    '[ "$2" = --help ] && exit 0\nexit 17\n', encoding="utf-8")
-                result = subprocess.run(build, env=env, capture_output=True, text=True, check=False)
-                assert result.returncode == 1 and "exit status 17" in result.stderr, result.stderr
+                build = ["0.23.0", "--launcher-exe", str(exe), "--output", str(retry_output)]
+                with patch.dict(os.environ, PATH=str(failing_tools) + os.pathsep + os.environ.get("PATH", os.defpath)):
+                    with redirect_stderr(StringIO()) as errors:
+                        assert fixture_package(build + ["--dry-run"]) == 1
+                        assert "install AppStream Compose" in errors.getvalue(), errors.getvalue()
+                    assert not retry_output.exists()
+                    composer.write_text('#!/bin/sh\n[ "$1" = validate ] && exit 0\n'
+                                        '[ "$2" = --help ] && exit 0\nexit 17\n', encoding="utf-8")
+                    with redirect_stderr(StringIO()) as errors:
+                        assert fixture_package(build) == 1
+                        assert "exit status 17" in errors.getvalue(), errors.getvalue()
                 assert list(retry_output.iterdir()) == []
-                publication_self_test(build[2:] + ["--format", "flatpak", "--format", "deb"], retry_output, failing_tools)
+                publication_self_test(build + ["--format", "flatpak", "--format", "deb"], retry_output, failing_tools)
     print("package_linux_launcher: self-test passed")
     return 0
 
@@ -481,7 +497,10 @@ def release_input_self_test(root):
     assert result.returncode == 1 and "does not match the size or SHA-256" in result.stderr, result.stderr
     assert not output.exists()
     exe.write_bytes(launcher)
-    assert main(command + ["--dry-run"]) == 0
+    with patch(__name__ + ".managed_linux_wrapper_available", return_value=False):
+        assert main(command + ["--dry-run"]) == 1
+    with patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
+        assert main(command + ["--dry-run"]) == 0
     assert not output.exists()
 
     signature_path = release / SIGNATURE_NAME
@@ -492,7 +511,8 @@ def release_input_self_test(root):
 
     signature = p256_sign(int(RFC_KEY, 16), manifest_path.read_bytes())
     signature_path.write_text(signature.hex(), encoding="ascii")
-    with patch(__name__ + ".header_keys", return_value=[bytes.fromhex(RFC_PUBLIC)]):
+    with patch(__name__ + ".header_keys", return_value=[bytes.fromhex(RFC_PUBLIC)]), \
+            patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
         assert main(command) == 0
         manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
         assert main(command + ["--dry-run"]) == 1
@@ -533,7 +553,7 @@ def publication_self_test(command, output, packagers):
     deb = output / "ed-up-launcher-linux-0.23.0.deb"
     bundle = output / "ed-up-launcher-linux-0.23.0.flatpak"
     env = {"PATH": str(packagers) + os.pathsep + os.environ.get("PATH", os.defpath)}
-    with patch.dict(os.environ, env):
+    with patch.dict(os.environ, env), patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
         with patch("os.link", side_effect=interrupt_after_publish):
             assert main(command) == 1
         assert list(output.iterdir()) == [deb]
@@ -681,9 +701,12 @@ def main(argv=None):
     parser.add_argument("--format", choices=("deb", "flatpak"), action="append")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--check-wrapper", action="store_true", help="check for the managed Linux launcher wrapper")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.check_wrapper:
+        return 0 if managed_linux_wrapper_available(ROOT) else 1
     if args.version is None:
         parser.error("version is required")
     try:
