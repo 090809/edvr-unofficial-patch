@@ -2494,6 +2494,17 @@ def self_test():
             subprocess.CompletedProcess("zenity", 0, ""),
             subprocess.CompletedProcess("kdialog", 0, "1")]):
         assert choose_desktop_option({}, "Choose", "Store", ["Steam", "Epic"], "No dialog available") is None
+    displayed = []
+
+    def notify_fixture(command, *, check):
+        if command[0] == "zenity":
+            return subprocess.CompletedProcess(command, 1)
+        displayed.append((command[0], command[-1]))
+        return subprocess.CompletedProcess(command, 0)
+
+    with patch.object(subprocess, "run", side_effect=notify_fixture):
+        desktop_launch_error("Launcher failed")
+    assert displayed == [("kdialog", "Launcher failed")]
     for invalid in (("--dry-run", "--self-test"),):
         with redirect_stderr(io.StringIO()):
             try:
@@ -2730,10 +2741,11 @@ def desktop_launch_error(message):
                     ("kdialog", "--title", "ED-UP Launcher", "--error", message),
                     ("notify-send", "--urgency=critical", "ED-UP Launcher", message)):
         try:
-            subprocess.run(command, check=False)
+            result = subprocess.run(command, check=False)
         except OSError:
             continue
-        return
+        if result.returncode == 0:
+            return
 
 
 def main(argv=None, *, launch=None):
