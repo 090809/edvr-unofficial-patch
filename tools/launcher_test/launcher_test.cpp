@@ -3586,6 +3586,29 @@ void testSession() {
         }
         resetPayloadFiles();
     }
+    // An unsuccessful handoff leaves the old window with a way to continue.
+    {
+        const std::wstring base = fresh("sess-self-restart-refused");
+        const std::wstring exe = P(P(base, L"launcher"), L"ed-up-launcher.exe");
+        check(writeAll(exe, "the old launcher"), "prepare a launcher whose replacement will decline the handoff");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(b));
+        serveRelease(&http, b);
+        Ui ui;
+        SessionEnv env = envFor(&ui, &http, base, true, exe);
+        env.startNewLauncher = [](const std::wstring&, const std::atomic<bool>&) { return false; };
+        LauncherSession session(env);
+        session.start();
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                  session.check().launcherNeedsUpdate,
+              "the release offers a launcher replacement");
+        session.beginUpdate();
+        check(ui.pump([&]() { return !session.updating(); }) && ui.closed == 0 && ui.switched == 0 &&
+                  contains(session.updateLine(), "start ED-UP again") &&
+                  readAll(exe) == readAll(P(b.dir, L"ed-up-launcher.exe")),
+              "a declined handoff leaves the window open and points to the updated launcher on disk");
+        resetPayloadFiles();
+    }
     // A launcher that is still not the manifest's after the restart does not loop.
     {
         const std::wstring base = fresh("sess-loop");
