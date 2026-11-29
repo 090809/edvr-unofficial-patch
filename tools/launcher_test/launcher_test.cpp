@@ -3594,6 +3594,32 @@ void testSession() {
         resetPayloadFiles();
     }
 
+    // Leaving the selected channel also abandons a downloaded launcher.
+    {
+        const std::wstring base = fresh("sess-self-channel");
+        const std::wstring exe = P(P(base, L"launcher"), L"ed-up-launcher.exe");
+        check(writeAll(exe, "the old launcher"), "prepare a launcher to update");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(b));
+        http.replies[listUrl()] = ok("[" + releaseJson(a) + "]");
+        serveRelease(&http, a);
+        serveRelease(&http, b);
+        Ui ui;
+        LauncherSession session(envFor(&ui, &http, base, true, exe));
+        session.start();
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                  session.check().launcherNeedsUpdate,
+              "stable offers a launcher update");
+        session.beginUpdate();
+        session.setIncludeReleaseCandidates(true);
+        check(ui.pump([&]() { return ui.closed != 0 ||
+                                     (!session.updating() && session.checkState() == CheckState::Available); }) &&
+                  session.check().tag == "v1.0.0" && readAll(exe) == "the old launcher" &&
+                  ui.restarted.empty() && ui.closed == 0,
+              "changing channels during a launcher download keeps the running executable and rechecks");
+        resetPayloadFiles();
+    }
+
     // Self-update: the launcher first, then a restart that carries on without being asked again.
     {
         const std::wstring base = fresh("sess-self");

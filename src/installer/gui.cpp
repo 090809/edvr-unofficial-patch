@@ -1888,7 +1888,7 @@ void setLayoutDpi(UINT dpi) {
 }
 
 #ifdef EDUP_LAUNCHER
-void resizeLauncherLayout(HWND window) {
+void resizeLauncherLayout(HWND window, bool frameDpiChanged = false) {
     RECT client{};
     if (!GetClientRect(window, &client)) return;
     const POINT offset = contentOrigin(g.realDpi);
@@ -1902,7 +1902,11 @@ void resizeLauncherLayout(HWND window) {
                               layoutDpiFor(g.realDpi, client.bottom, kClientHeight, 0));
     const int width = std::max(kClientWidth, MulDiv(client.right, 96, dpi));
     const int height = std::max(kClientHeight, MulDiv(client.bottom, 96, dpi));
-    if (width == g.layoutWidth && height == g.layoutHeight && dpi == g.dpi) return;
+    if (!frameDpiChanged && width == g.layoutWidth && height == g.layoutHeight && dpi == g.dpi) {
+        // Caption buttons use the physical client width even when the content dimensions round unchanged.
+        layoutCaptionControls();
+        return;
+    }
 
     g.layoutWidth = width;
     g.layoutHeight = height;
@@ -1912,6 +1916,9 @@ void resizeLauncherLayout(HWND window) {
 #endif
 
 void rescale(HWND window, UINT dpi, const RECT* suggested) {
+#ifdef EDUP_LAUNCHER
+    const bool frameDpiChanged = g.realDpi != dpi;
+#endif
     g.realDpi = dpi;
     if (!g.resizable) {
         setLayoutDpi(fitLayoutDpi(window, dpi, suggested));
@@ -1924,7 +1931,7 @@ void rescale(HWND window, UINT dpi, const RECT* suggested) {
     }
 #ifdef EDUP_LAUNCHER
     if (g.resizable) {
-        resizeLauncherLayout(window);
+        resizeLauncherLayout(window, frameDpiChanged);
         return;
     }
 #endif
@@ -2202,6 +2209,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 monitor.cbSize = sizeof(monitor);
                 if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) {
                     const RECT& work = monitor.rcWork;
+                    // Wine uses an explicit maximized position as desktop coordinates.
                     limits->ptMaxPosition = {work.left, work.top};
                     limits->ptMaxSize = {work.right - work.left, work.bottom - work.top};
                 }

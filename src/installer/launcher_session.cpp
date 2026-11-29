@@ -318,6 +318,13 @@ void LauncherSession::beginUpdate() {
                 return;
             }
             post([this, updateScope]() {
+                if (cancel_) return;
+                if (checkChannel_ != channel_ || (!updateScope.empty() && updateScope != managedUpdateScope())) {
+                    DeleteFileW(newLauncherPath(env_.selfExe).c_str());
+                    updating_ = false;
+                    beginCheck();
+                    return;
+                }
                 if (env_.managedLinuxLauncher) finishManagedSelfUpdate(updateScope);
                 else finishSelfUpdate();
             });
@@ -411,13 +418,6 @@ void LauncherSession::finishSelfUpdate() {
 
 void LauncherSession::finishManagedSelfUpdate(const std::string& updateScope) {
     std::string error;
-    if (cancel_) return;
-    if (checkChannel_ != channel_ || (!updateScope.empty() && updateScope != managedUpdateScope())) {
-        DeleteFileW(newLauncherPath(env_.selfExe).c_str());
-        updating_ = false;
-        beginCheck();
-        return;
-    }
     const std::wstring pendingPath = pendingManagedUpdatePath(env_.roots);
     std::string earlierRequest;
     bool hadEarlierRequest = false;

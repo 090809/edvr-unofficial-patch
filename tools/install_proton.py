@@ -1005,9 +1005,9 @@ def choose_desktop_option(environ, message, heading, labels, unavailable):
             continue
         if selected.returncode == 1:
             return None
-        key = selected.stdout.strip()
-        if selected.returncode == 0 and key in keys:
-            return keys.index(key)
+        if selected.returncode == 0:
+            key = selected.stdout.strip()
+            return keys.index(key) if key in keys else None
     raise ValueError(unavailable)
 
 
@@ -2484,11 +2484,16 @@ def self_test():
     import io
     from contextlib import redirect_stderr, redirect_stdout
     from tempfile import TemporaryDirectory
+    from unittest.mock import patch
 
     parse = lambda *words: parse_argv(list(words))
     assert parse("--store", "epic", "--prefix", "/existing", "--wine", "/selected/wine").store == "epic"
     assert launcher_args(parse()) == [] and launcher_args(parse("--launcher")) == []
     assert launcher_args(parse("--launcher", "--", "--vr", "a b")) == ["--vr", "a b"]
+    with patch.object(subprocess, "run", side_effect=[
+            subprocess.CompletedProcess("zenity", 0, ""),
+            subprocess.CompletedProcess("kdialog", 0, "1")]):
+        assert choose_desktop_option({}, "Choose", "Store", ["Steam", "Epic"], "No dialog available") is None
     for invalid in (("--dry-run", "--self-test"),):
         with redirect_stderr(io.StringIO()):
             try:
