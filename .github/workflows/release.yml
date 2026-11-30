@@ -12,6 +12,12 @@ on:
       - 'v*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      signing:
+        description: 'Sign the binaries through SignPath with its test certificate (proves the pipeline; never a release)'
+        type: choice
+        options: [none, test]
+        default: none
 
 permissions:
   contents: read
@@ -99,6 +105,10 @@ jobs:
     if: needs.changes.outputs.build == 'true'
     runs-on: windows-2022
     timeout-minutes: 180
+    # actions: read lets SignPath fetch the unsigned artifact this run uploads.
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: powershell
@@ -308,6 +318,78 @@ jobs:
           path: ${{ runner.temp }}/edvr-compile-store
           key: ${{ steps.compile_cache.outputs.cache-primary-key }}
 
+      # Authenticode through SignPath (SignPath Foundation, project edvr-unofficial-patch), between the
+      # validated build and package.bat, so the packages zip and hash the signed bytes. What it signs is
+      # .signpath/artifact-configuration.xml (SignPath's "github-release"): our three binaries, never a
+      # third party's. A release tag signs with release-signing once SIGNPATH_RELEASE_SIGNING is 'true'
+      # (it waits for the maintainer's approval in SignPath); a dispatch with signing=test uses the test
+      # certificate. A run asked to sign that cannot, fails.
+      - name: Choose signing
+        id: signing
+        env:
+          DISPATCH_SIGNING: ${{ github.event.inputs.signing }}
+          RELEASE_SIGNING: ${{ vars.SIGNPATH_RELEASE_SIGNING }}
+          HAVE_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          $policy = ''
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_EVENT_NAME -eq 'push' -and $env:RELEASE_SIGNING -eq 'true') {
+            $policy = 'release-signing'; $subject = 'SignPath Foundation'; $test = 'false'; $wait = '3600'
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:DISPATCH_SIGNING -eq 'test') {
+            $policy = 'test-signing'; $subject = "CN=Test certificate for 'EDVR Unofficial Patch [OSS]'"; $test = 'true'; $wait = '900'
+          }
+          if (-not $policy) { Write-Output 'Not signing this run'; exit 0 }
+          if ($env:HAVE_TOKEN -ne 'true') { throw "Signing with $policy needs the SIGNPATH_API_TOKEN secret" }
+          $utf8 = New-Object Text.UTF8Encoding($false)
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "policy=$policy`ntest=$test`nwait=$wait`n", $utf8)
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "EDVR_SIGNPATH_SUBJECT=$subject`n", $utf8)
+          Write-Output "Signing with $policy, expecting signer $subject"
+
+      - name: Upload the binaries for signing
+        id: unsigned
+        if: steps.signing.outputs.policy != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: edvr-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            build/d3d11.dll
+            build/edvr_openxr_runtime.dll
+            build/ed-up-launcher.exe
+
+      - name: Sign through SignPath
+        if: steps.signing.outputs.policy != ''
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 80de11ff-6f75-4485-88b8-46b4214a1b33
+          project-slug: edvr-unofficial-patch
+          signing-policy-slug: ${{ steps.signing.outputs.policy }}
+          artifact-configuration-slug: github-release
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: ${{ steps.signing.outputs.wait }}
+          output-artifact-directory: ${{ runner.temp }}/edvr-signed
+
+      - name: Put the signed binaries into the build
+        if: steps.signing.outputs.policy != ''
+        env:
+          TEST_CERTIFICATE: ${{ steps.signing.outputs.test }}
+        run: |
+          # Verifies each signature and its signer, then replaces the outputs and the copies build.bat
+          # made of them (edvr_openxr_graphics.dll, openvr_api.dll).
+          $signed = Join-Path $env:RUNNER_TEMP 'edvr-signed'
+          $extra = @(); if ($env:TEST_CERTIFICATE -eq 'true') { $extra = @('--test-certificate') }
+          python tools\artifact_signing.py adopt $signed --subject $env:EDVR_SIGNPATH_SUBJECT @extra
+          if ($LASTEXITCODE -ne 0) { throw 'The signed binaries were refused' }
+          # The checks build.bat ran on the unsigned bytes, again on the signed ones.
+          & 'build\ed-up-launcher.exe' --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'The signed launcher does not start' }
+          python tools\openxr_pe.py --native build\openvr_api.dll --forbid-import d3dcompiler_47.dll
+          if ($LASTEXITCODE -ne 0) { throw 'The signed runtime failed its PE check' }
+          python tools\openxr_pe.py --graphics build\d3d11.dll --forbid-import d3dcompiler_47.dll
+          if ($LASTEXITCODE -ne 0) { throw 'The signed graphics DLL failed its PE check' }
+
       - name: Package the validated build
         run: |
           $batch = Join-Path $env:GITHUB_WORKSPACE 'package.bat'
@@ -325,8 +407,8 @@ jobs:
           )
           # The split assets: whatever the unsigned schema-3 manifest names. A release carries
           # three manifests: schema 3, schema 2 for v0.22.x launchers, and the schema-1 bridge
-          # for launcher 0.1.0. The workflow never signs; the maintainer signs locally and
-          # uploads the .sig files.
+          # for launcher 0.1.0. The workflow never signs the manifests; the maintainer signs them locally
+          # and uploads the .sig files.
           $manifestPath = Join-Path 'dist' 'ed-up-manifest-v3.json'
           if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing $manifestPath" }
           $manifest = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $manifestPath).Path) | ConvertFrom-Json

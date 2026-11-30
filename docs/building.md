@@ -338,7 +338,39 @@ tools\artifact_signing.py check` says what is missing and `... verify <files>`
 re-checks a file. A build asked to sign that cannot, fails. Every signature is
 timestamped and every signing makes new bytes, so a signed `ed-up-launcher.exe`
 differs from release to release even when its code did not, and an installed
-launcher replaces itself each time (see below). The workflow does not sign.
+launcher replaces itself each time (see below).
+
+The release workflow signs the same three binaries through SignPath (the
+SignPath Foundation's free certificate for open-source projects; project
+`edvr-unofficial-patch`). After the full build it uploads `d3d11.dll`,
+`edvr_openxr_runtime.dll` and `ed-up-launcher.exe` as one artifact. SignPath
+signs them as `.signpath/artifact-configuration.xml` says (its
+`github-release` configuration; keep the two the same). Then `python
+tools\artifact_signing.py adopt` checks each signature and its signer, and
+copies the signed files over the build outputs and over
+`edvr_openxr_graphics.dll` and `openvr_api.dll`. The workflow then runs the
+launcher start check and the PE checks again, and `package.bat` packs the
+signed bytes. The openxr_loader, DLSS, XeSS, AMD and EDHM binaries are never
+sent to SignPath.
+
+- A `v*` tag push signs with the `release-signing` policy once the repository
+  variable `SIGNPATH_RELEASE_SIGNING` is `true`. Each request waits up to an
+  hour for the maintainer's approval in SignPath. Leave the variable unset until
+  SignPath has issued the release certificate: until then that policy is
+  invalid, and a tag run asked to sign would fail.
+- A manual run (`gh workflow run release.yml --ref <branch> -f signing=test`)
+  signs with the `test-signing` policy and SignPath's self-signed test
+  certificate. Its packages are proof of the pipeline and must never be
+  released: no machine trusts that certificate.
+- Every other run (pull requests, `main`) does not sign.
+- Signing needs the `SIGNPATH_API_TOKEN` repository secret: the API token of
+  SignPath's "CI builds" user. A run asked to sign without it fails.
+- The SignPath GitHub App must be installed on the repository.
+- The `release-signing` policy's origin check compares the run against the
+  project's repository URL.
+
+The local `EDVR_SIGN` route above is unchanged. A release is signed by one route
+or the other, never both.
 
 Build every release by the same route. `ed-up-launcher.exe` is the same bytes
 from two builds on one machine, but a CI build and a local build differ, and an
