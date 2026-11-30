@@ -85,8 +85,9 @@ build if one shows a window or takes the keyboard focus; see
 
 For a native Windows build from Linux, use the **Native Windows build**
 workflow (`.github/workflows/release.yml`). It also runs by itself on every pull
-request and every push to `main` (a `codex/release-*` pull request is left to
-its branch's push run). It runs on Windows Server 2022 with
+request once it is out of draft (a `codex/release-*` pull request is left to
+its branch's push run) and on every `v*` tag, but not on pushes to
+`development` or `main`, whose pull requests already ran it. It runs on Windows Server 2022 with
 Visual Studio 2022, Python 3.12, and all five pinned dependencies. It invokes
 the full `build.bat --wait-lock --jobs 4`, including every test rig (one of
 them builds the launcher), then calls `package.bat`. The packages contain the
@@ -158,8 +159,8 @@ build was 20 min a day earlier), so compare runs made together.
 - **Compile cache** (about 100 MB compressed). Key: the runner image, the
   branch and the commit; a run restores the newest cache of its own branch,
   else of the default branch (GitHub shows a run only its own ref's caches and
-  the default branch's, so one `gh workflow run release.yml --ref main` after a
-  merge seeds every branch). It is saved after the build even when a rig
+  the default branch's, so one `gh workflow run release.yml --ref development`
+  after a merge seeds every branch; no push runs it by itself). It is saved after the build even when a rig
   failed, so a rerun after a flake starts warm. Release tags (`v*`) neither
   restore nor save it: they compile from scratch. The build log's
   `compile_cache:` lines are in the `edvr-diagnostics` artifact; the run's job

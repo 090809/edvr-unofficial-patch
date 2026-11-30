@@ -26,6 +26,8 @@ concurrency:
 
 jobs:
   sync:
+    # WIKI_TOKEN lives in this environment, which only main may use, so a branch's workflow cannot read it.
+    environment: wiki
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

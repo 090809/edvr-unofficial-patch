@@ -1,16 +1,21 @@
 # The one native Windows build: the full build.bat, every gate and rig, and
-# package.bat, for releases and as validation of pull requests and main (#93).
+# package.bat, for releases and as validation of pull requests (#93).
 # Untagged runs package the runner-only 0.0.0-ci proof version.
+#
+# Runs only where it proves something. A pull request builds once it is out of draft: its
+# run builds the merge with its base, so neither development nor main builds again on push.
+# The maintainer's own pushes are validated by the full local build. A v* tag builds and
+# packages the release; dispatch it for any other branch.
 name: Native Windows build
 
 on:
   push:
     branches:
-      - main
       - 'codex/release-*'
     tags:
       - 'v*'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -24,14 +29,17 @@ concurrency:
 jobs:
   # What a pull request needs, from the files it changes. Every other event builds.
   #   build           anything the build or one of its rigs can read
-  #   light gates     only notes: root *.md, docs\*.md, wiki\*.md, .agents\, issue templates. Their
+  #   light gates     only notes: root *.md, docs\*.md, wiki\*.md, .agents\, issue templates, CODEOWNERS. Their
   #                   gates are check_status_blocks.py (docs\ Status blocks) and
   #                   check_agent_material.py (agent files export-ignore; no zero-width,
   #                   bidi or tag character in any tracked text), seconds instead of the build.
   # A job skipped by its `if` counts as passing, so `light-gates` and `build` can both be
   # required checks: each pull request runs exactly one of them. A release
-  # branch's push builds its head, while its pull request tests the merge with main.
+  # branch's push builds its head, while its pull request tests the merge with its base.
+  # A draft runs nothing (and so blocks nothing: a draft cannot merge); marking it ready
+  # starts the run.
   changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -65,7 +73,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              docs/*.md|wiki/*.md|.agents/*|.github/ISSUE_TEMPLATE/*|.github/FUNDING.yml) ;;
+              docs/*.md|wiki/*.md|.agents/*|.github/ISSUE_TEMPLATE/*|.github/FUNDING.yml|.github/CODEOWNERS) ;;
               */*) build=true ;;
               *.md) ;;
               *) build=true ;;

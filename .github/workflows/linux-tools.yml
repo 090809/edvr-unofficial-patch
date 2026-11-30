@@ -5,12 +5,14 @@
 # A tool that runs on Linux gets one line in TOOLS.
 name: Linux tools
 
+# Like release.yml: pull requests once out of draft, release branches, and by dispatch;
+# not on pushes to development or main, which their pull requests already ran.
 on:
   push:
     branches:
-      - main
       - 'codex/release-*'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +24,7 @@ concurrency:
 
 jobs:
   self-tests:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
