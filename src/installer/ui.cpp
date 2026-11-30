@@ -295,12 +295,16 @@ LRESULT CALLBACK ownedProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
                            UINT_PTR /*id*/, DWORD_PTR /*ref*/) {
     Owned* owned = find(hwnd);
     switch (message) {
+        case WM_ERASEBKGND:
+            // The owner draws the entire button. Wine's default erase would
+            // expose the system's light button color before that paint.
+            return 1;
         case WM_MOUSEMOVE: {
             if (owned && !owned->hot) {
                 owned->hot = true;
                 TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&track);
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             break;
         }
@@ -308,7 +312,7 @@ LRESULT CALLBACK ownedProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
             if (owned) {
                 owned->hot = false;
                 owned->pressed = false;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             break;
         }
@@ -317,7 +321,7 @@ LRESULT CALLBACK ownedProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
             g_mousePressing = true;
             if (owned) {
                 owned->pressed = true;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             {
                 const LRESULT res = DefSubclassProc(hwnd, message, wparam, lparam);
@@ -330,14 +334,14 @@ LRESULT CALLBACK ownedProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
         case WM_LBUTTONUP:
             if (owned) {
                 owned->pressed = false;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             break;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             if (!g_keyboardFocus) {
                 g_keyboardFocus = true;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             break;
         case WM_SETFOCUS:
@@ -349,10 +353,10 @@ LRESULT CALLBACK ownedProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
                                      0x8000) != 0;
                 if (navKey) g_keyboardFocus = true;
             }
-            InvalidateRect(hwnd, nullptr, TRUE);
+            InvalidateRect(hwnd, nullptr, FALSE);
             break;
         case WM_KILLFOCUS:
-            InvalidateRect(hwnd, nullptr, TRUE);
+            InvalidateRect(hwnd, nullptr, FALSE);
             break;
         case WM_NCDESTROY:
             RemoveWindowSubclass(hwnd, ownedProc, 1);
@@ -638,8 +642,9 @@ HWND makeButton(HWND parent, const wchar_t* text, int id, ButtonStyle style, HFO
 
 void setButtonStyle(HWND button, ButtonStyle style) {
     if (Owned* owned = find(button)) {
+        if (owned->style == style) return;
         owned->style = style;
-        InvalidateRect(button, nullptr, TRUE);
+        InvalidateRect(button, nullptr, FALSE);
     }
 }
 
@@ -667,7 +672,7 @@ bool checkboxChecked(HWND box) {
 void toggleCheckbox(HWND box) {
     if (Owned* owned = find(box)) {
         owned->checked = !owned->checked;
-        InvalidateRect(box, nullptr, TRUE);
+        InvalidateRect(box, nullptr, FALSE);
     }
 }
 
