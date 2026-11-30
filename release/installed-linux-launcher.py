@@ -1,18 +1,81 @@
 #!/usr/bin/env python3
 """Start the packaged launcher with a host path visible to Proton."""
 
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import os
 from pathlib import Path
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 sys.dont_write_bytecode = True
 from linux_desktop_window import identify_window  # noqa: E402
+
+
+def open_host_folder(path):
+    if not path.is_absolute() or not path.is_dir():
+        return False
+    for command in (["xdg-open", str(path)], ["gio", "open", str(path)]):
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            continue
+        try:
+            if process.wait(timeout=0.15) == 0:
+                return True
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=process.wait, daemon=True).start()
+            return True
+    return False
+
+
+def serve_folder_requests(directory, stop):
+    while not stop.wait(0.1):
+        for request in directory.glob("*.request"):
+            try:
+                with os.fdopen(os.open(request, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    data = stream.read(131073) if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() else b""
+                request.unlink()
+                if len(data) > 131072 or not -1 <= time.time() - info.st_mtime < 3 or stop.is_set():
+                    continue
+                folder = os.fsdecode(data)
+                opened = bool(folder) and "\0" not in folder and open_host_folder(Path(folder))
+                with request.with_suffix(".reply").open("xb") as reply:
+                    reply.write(b"ok" if opened else b"error")
+            except OSError:
+                continue
+
+
+@contextmanager
+def folder_opener(directory):
+    # The managed launcher's parent is shared with the runner, including Flatpak.
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        private = stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077
+    except OSError:
+        private = False
+    if not private:
+        print("ED-UP: could not set up the desktop folder opener.", file=sys.stderr)
+        yield
+        return
+    stop = threading.Event()
+    worker = threading.Thread(target=serve_folder_requests, args=(directory, stop), daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
 
 
 def run_launcher(command, env, fd, exe):
@@ -90,7 +153,8 @@ def main(arguments):
                 if "--updated" not in command:
                     command = [*command, "--updated"]
 
-        return wrapper["main"](launcher_args, launch=launch)
+        with folder_opener(folder / "open-folders"):
+            return wrapper["main"](launcher_args, launch=launch)
 
 
 if __name__ == "__main__":

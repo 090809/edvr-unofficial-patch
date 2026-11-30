@@ -575,6 +575,8 @@ def installed_update_self_test(library, data, *, flatpak):
     game = apps / "common/Elite Dangerous/Products/elite-dangerous-odyssey-64"
     game.mkdir(parents=True)
     (game / "EliteDangerous64.exe").write_bytes(b"game")
+    logs = game / "log files"
+    logs.mkdir()
     manifest = apps / "appmanifest_359320.acf"
     manifest.write_text('"AppState" { "appid" "359320" "installdir" "Elite Dangerous" }', encoding="utf-8")
     (apps / "libraryfolders.vdf").write_text('"libraryfolders" { }', encoding="utf-8")
@@ -632,6 +634,21 @@ def installed_update_self_test(library, data, *, flatpak):
         else:
             backup.unlink(missing_ok=True)
             print('started', started)
+            if started == 'MZ preview fixture':
+                requests = exe.parent / 'open-folders'
+                for stem, path, expected in (
+                    ('a' * 32, os.environ['EDUP_TEST_LOG_FOLDER'], b'ok'),
+                    ('b' * 32, os.environ['EDUP_TEST_LOG_FOLDER'] + '/missing', b'error'),
+                ):
+                    request = requests / (stem + '.request')
+                    staged = request.with_suffix('.tmp')
+                    staged.write_bytes(os.fsencode(path))
+                    staged.rename(request)
+                    reply = request.with_suffix('.reply')
+                    deadline = time.monotonic() + 3
+                    while not reply.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert reply.read_bytes() == expected
             replacement = os.environ.get('EDUP_TEST_LAUNCHER_UPDATE')
             if replacement:
                 exe.replace(backup)
@@ -643,7 +660,13 @@ def installed_update_self_test(library, data, *, flatpak):
         """), encoding="utf-8")
     runner.chmod(0o700)
     host_data = data.with_name("host flatpak data") if flatpak else data
-    env = dict(HOME=str(data.parent / "home"), DISPLAY="", PATH="", XDG_DATA_HOME=str(host_data),
+    opener = steam / "bin/xdg-open"
+    opener.parent.mkdir()
+    opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$EDUP_TEST_OPENED_FOLDER"\n', encoding="utf-8")
+    opener.chmod(0o700)
+    opened = steam / "opened-folder"
+    env = dict(HOME=str(data.parent / "home"), DISPLAY="", PATH=str(opener.parent), XDG_DATA_HOME=str(host_data),
+               EDUP_TEST_LOG_FOLDER=str(logs), EDUP_TEST_OPENED_FOLDER=str(opened),
                EDUP_TEST_HOST_DATA=str(host_data), EDUP_TEST_APP_DATA=str(data),
                EDUP_TEST_LAUNCHER_UPDATE="", EDUP_TEST_LAUNCHER_EXIT="0")
     if flatpak:
@@ -671,6 +694,7 @@ def installed_update_self_test(library, data, *, flatpak):
     updated = subprocess.check_output(launch, text=True, env=dict(
         env, EDUP_TEST_LAUNCHER_UPDATE="MZ v2", EDUP_TEST_SECOND_UPDATE="MZ v3", EDUP_TEST_STEAM_MANIFEST=str(manifest)))
     assert updated.splitlines() == ["started MZ preview fixture", "resumed MZ v2", "resumed MZ v3"], updated
+    assert opened.read_text(encoding="utf-8") == str(logs) + "\n"
     assert not manifest.exists()
     manifest.with_suffix(".updating").rename(manifest)
     reopened = subprocess.check_output(launch, env=env, text=True)
