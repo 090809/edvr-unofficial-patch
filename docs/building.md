@@ -358,13 +358,17 @@ sent to SignPath.
   hour for the maintainer's approval in SignPath. Leave the variable unset until
   SignPath has issued the release certificate: until then that policy is
   invalid, and a tag run asked to sign would fail.
-- A manual run (`gh workflow run release.yml --ref <branch> -f signing=test`)
+- A manual run (`gh workflow run release.yml --ref development -f signing=test`)
   signs with the `test-signing` policy and SignPath's self-signed test
   certificate. Its packages are proof of the pipeline and must never be
   released: no machine trusts that certificate.
 - Every other run (pull requests, `main`) does not sign.
-- Signing needs the `SIGNPATH_API_TOKEN` repository secret: the API token of
-  SignPath's "CI builds" user. A run asked to sign without it fails.
+- Signing needs the `SIGNPATH_API_TOKEN` secret, the API token of SignPath's
+  "CI builds" user. It lives in the `signpath` environment, which only `main`,
+  `development` and `v*` tags can use, so a workflow on another branch cannot
+  read it. That also means test signing runs from `development` or `main`. A
+  signing run enters the environment and a run asked to sign without the token
+  fails.
 - The SignPath GitHub App must be installed on the repository.
 - The `release-signing` policy's origin check compares the run against the
   project's repository URL.
