@@ -143,6 +143,13 @@ inline Probe enterSitePlainCount(Site s, bool inactive) noexcept {
     return inactive ? Probe::beginPlainCount(g_sites[static_cast<size_t>(s)], false) : Probe();
 }
 
+// Count-only plain increment (no QPC): for a hot inactive gate that immediately forwards with zero body work to time (issue #153).
+inline void countSitePlain(Site s, bool inactive) noexcept {
+    if (!inactive) return;
+    auto& calls = g_sites[static_cast<size_t>(s)].calls;
+    calls.store(calls.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
+}
+
 // Times one creation-time capture for the scope's life. inactive is the caller's gate, as above. Every call is timed.
 class CaptureScope {
 public:

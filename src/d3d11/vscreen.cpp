@@ -3300,7 +3300,7 @@ void STDMETHODCALLTYPE hookedPSSetConstantBuffers(ID3D11DeviceContext* self, UIN
     // Hot: every PS constant-buffer bind. Installed for the flat scope, so a VR launch passes through here.
     if (!runtimeFlatProfile()) {
         // Inactive while VR runs: timed from here to the forward call (cross_profile_cost.h).
-        cross_profile::enterSitePlainCount(cross_profile::Site::FlatPsConstantBuffers, true).stop();
+        cross_profile::countSitePlain(cross_profile::Site::FlatPsConstantBuffers, true);
         g_state->realPSSetConstantBuffers(self, start, n, bufs);
         return;
     }
