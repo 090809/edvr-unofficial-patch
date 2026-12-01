@@ -633,6 +633,7 @@ void applyLayout() {
 #endif
     for (HWND combo : {g.combo, g.scopeCombo, g.languageCombo}) {
         if (!combo) continue;
+        ui::styleCombo(combo, g.dpi, combo == g.scopeCombo);
         SendMessageW(combo, CB_SETITEMHEIGHT, 0, dp(24));  // dropdown rows
         SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), dp(22));
         RECT rc{};
@@ -1734,13 +1735,7 @@ void createControls(HWND window) {
 
     // The scope prompt sits inside the Install & repair card header row beside the
     // actions it controls. Owner-drawn like the install combo, sized the same way.
-    g.scopeCombo = CreateWindowExW(0, L"COMBOBOX", L"",
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
-                                       CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                   0, 0, 10, 10, window,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdScope)), nullptr,
-                                   nullptr);
-    SendMessageW(g.scopeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(f.body), TRUE);
+    g.scopeCombo = ui::makeCombo(window, kIdScope, g.dpi, true);
     for (const wchar_t* choice : kScopeChoices) {
         SendMessageW(g.scopeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice));
     }
@@ -1759,13 +1754,7 @@ void createControls(HWND window) {
     // and its field height is converged on the Browse button's in
     // applyLayout (a combo sizes itself from its item height, not from
     // MoveWindow).
-    g.combo = CreateWindowExW(0, L"COMBOBOX", L"",
-                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
-                                  CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                              0, 0, 10, 10, window,
-                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCombo)), nullptr,
-                              nullptr);
-    SendMessageW(g.combo, WM_SETFONT, reinterpret_cast<WPARAM>(f.body), TRUE);
+    g.combo = ui::makeCombo(window, kIdCombo, g.dpi, false);
     place(g.combo, kMargin, 80, kClientWidth - 2 * kMargin - 118, 30, Screen::Install, true, Resize::StretchWidth);
 
     HWND browse = ui::makeButton(window, L"Browse...", kIdBrowse, ui::ButtonStyle::Secondary,
@@ -1838,28 +1827,21 @@ void createControls(HWND window) {
     // names are what File Explorer uses for exactly this, and on a light theme
     // (or an older Windows) they simply do nothing.
     if (ui::theme().dark) {
-        SetWindowTheme(g.combo, L"DarkMode_CFD", nullptr);
-        SetWindowTheme(g.scopeCombo, L"DarkMode_CFD", nullptr);
         SetWindowTheme(g.report, L"DarkMode_Explorer", nullptr);
         SetWindowTheme(g.search, L"DarkMode_CFD", nullptr);
         SetWindowTheme(g.settingsList, L"DarkMode_Explorer", nullptr);
     }
 
 #ifdef EDUP_LAUNCHER
-    g.languageCombo = CreateWindowExW(0, L"COMBOBOX", L"",
-                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
-                                          CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                      0, 0, 10, 10, window,
-                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdLanguage)), nullptr, nullptr);
-    SendMessageW(g.languageCombo, WM_SETFONT, reinterpret_cast<WPARAM>(f.body), TRUE);
-    if (ui::theme().dark) SetWindowTheme(g.languageCombo, L"DarkMode_CFD", nullptr);
+    g.languageCombo = ui::makeCombo(window, kIdLanguage, g.dpi, false);
+    ShowWindow(g.languageCombo, SW_SHOW);
     fillLanguageCombo();
     createLauncherControls(window);
     if (g.resizable) createCaptionControls(window);
     {
         LauncherState state;
         state.load(joinPath(launcherRootsFor(g.args).launcherDir(), L"launcher.ini"), nullptr);
-        if (!state.theme().empty()) applyLauncherTheme(state.theme());
+        applyLauncherTheme(state.theme());
         applyLauncherLanguage(state.language());
     }
 #endif
@@ -2163,7 +2145,11 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             // inside a frame painted behind it, and takes that frame's fill.
             HDC dc = reinterpret_cast<HDC>(wparam);
             const ui::Theme& t = ui::theme();
-            const bool isSearch = reinterpret_cast<HWND>(lparam) == g.search;
+            const HWND control = reinterpret_cast<HWND>(lparam);
+            // Wine can ask for a brush while it refreshes a closed combo's
+            // text. Keep the previous field intact until our buffered paint.
+            if (ui::hasStyledComboField(control)) return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
+            const bool isSearch = control == g.search;
             const COLORREF fill = isSearch ? t.control : t.cardBg;
             SetTextColor(dc, t.text);
             SetBkColor(dc, fill);

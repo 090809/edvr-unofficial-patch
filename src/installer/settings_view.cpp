@@ -864,19 +864,15 @@ LRESULT CALLBACK choiceProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 
 void ensureChoice(List* list) {
     if (list->choice) return;
-    list->choice = CreateWindowExW(
-        0, L"COMBOBOX", L"",
-        WS_CHILD | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-        0, 0, 10, 10, list->hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChoiceId)),
-        nullptr, nullptr);
+    list->choice = ui::makeCombo(list->hwnd, kChoiceId, list->dpi, true);
     if (!list->choice) return;
     SetWindowSubclass(list->choice, choiceProc, 1, reinterpret_cast<DWORD_PTR>(list));
-    if (ui::theme().dark) SetWindowTheme(list->choice, L"DarkMode_CFD", nullptr);
 }
 
 // The closed field is the row's control. The window height of a comctl v6
 // combo is that field; the list itself is a popup.
 void fitChoiceField(List* list, const RECT& box) {
+    ui::styleCombo(list->choice, list->dpi, true);
     const int field = box.bottom - box.top;
     const int width = box.right - box.left;
     MoveWindow(list->choice, box.left, box.top, width, field, FALSE);
@@ -1285,18 +1281,25 @@ LRESULT CALLBACK listProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
                 }
             }
             return DefWindowProcW(hwnd, message, wparam, lparam);
-        case WM_CTLCOLOREDIT: {
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORLISTBOX: {
+            if (ui::hasStyledComboField(reinterpret_cast<HWND>(lparam)))
+                return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
+            if (message == WM_CTLCOLORSTATIC) break;
             const ui::Theme& t = ui::theme();
+            const int slot = message == WM_CTLCOLORLISTBOX ? 1 : 0;
+            const COLORREF fill = slot ? t.cardBg : t.control;
             SetTextColor(reinterpret_cast<HDC>(wparam), t.text);
-            SetBkColor(reinterpret_cast<HDC>(wparam), t.control);
-            static HBRUSH brush = nullptr;
-            static COLORREF colour = 0;
-            if (!brush || colour != t.control) {
-                if (brush) DeleteObject(brush);
-                brush = CreateSolidBrush(t.control);
-                colour = t.control;
+            SetBkColor(reinterpret_cast<HDC>(wparam), fill);
+            static HBRUSH brushes[2]{};
+            static COLORREF colours[2]{};
+            if (!brushes[slot] || colours[slot] != fill) {
+                if (brushes[slot]) DeleteObject(brushes[slot]);
+                brushes[slot] = CreateSolidBrush(fill);
+                colours[slot] = fill;
             }
-            return reinterpret_cast<LRESULT>(brush);
+            return reinterpret_cast<LRESULT>(brushes[slot]);
         }
         case WM_DESTROY:
             if (list) {
@@ -1406,10 +1409,7 @@ void settingsListRefreshTheme(HWND hwnd) {
     List* list = listOf(hwnd);
     if (!list) return;
     const wchar_t* cfd = ui::theme().dark ? L"DarkMode_CFD" : nullptr;
-    if (list->choice) {
-        SetWindowTheme(list->choice, cfd, nullptr);
-        InvalidateRect(list->choice, nullptr, TRUE);
-    }
+    if (list->choice) InvalidateRect(list->choice, nullptr, FALSE);
     if (list->edit) {
         SetWindowTheme(list->edit, cfd, nullptr);
         InvalidateRect(list->edit, nullptr, TRUE);
