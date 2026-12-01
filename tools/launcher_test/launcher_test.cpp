@@ -6651,25 +6651,37 @@ void testVrHeadsetDetection() {
     // 4b. Linux WiVRn / Monado helpers: XDG manifest search order, IPC sockets, wineopenxr bridge, POSIX .so check.
     {
         const auto c1 = linuxOpenXrManifestCandidates(L"/home/pilot/.xdg", L"/home/pilot", L"/etc/custom:/opt/xdg");
-        check(c1.size() == 3 &&
-                  c1[0] == L"Z:\\home\\pilot\\.xdg\\openxr\\1\\active_runtime.json" &&
-                  c1[1] == L"Z:\\etc\\custom\\openxr\\1\\active_runtime.json" &&
-                  c1[2] == L"Z:\\opt\\xdg\\openxr\\1\\active_runtime.json",
-              "linuxOpenXrManifestCandidates follows XDG_CONFIG_HOME and colon-separated XDG_CONFIG_DIRS");
+        check(c1 == std::vector<std::wstring>{L"Z:\\home\\pilot\\.xdg\\openxr\\1\\active_runtime.x86_64.json",
+                                               L"Z:\\home\\pilot\\.xdg\\openxr\\1\\active_runtime.json",
+                                               L"Z:\\etc\\custom\\openxr\\1\\active_runtime.x86_64.json",
+                                               L"Z:\\etc\\custom\\openxr\\1\\active_runtime.json",
+                                               L"Z:\\opt\\xdg\\openxr\\1\\active_runtime.x86_64.json",
+                                               L"Z:\\opt\\xdg\\openxr\\1\\active_runtime.json"},
+              "native OpenXR searches each XDG directory's x86_64 manifest before its generic manifest");
         const auto c2 = linuxOpenXrManifestCandidates(L"", L"/home/pilot", L":::");
-        check(c2.size() == 2 &&
-                  c2[0] == L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json" &&
-                  c2[1] == L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.json",
-              "linuxOpenXrManifestCandidates falls back to HOME/.config and /etc/xdg when XDG vars are empty/colons");
+        const std::wstring imported =
+            L"Z:\\usr\\lib\\pressure-vessel\\overrides\\etc\\xdg\\openxr\\1\\active_runtime.json";
+        check(c2.size() == 6 &&
+                  c2[1] == L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json" &&
+                  c2[3] == imported && c2[5] == L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.json",
+              "Linux runtime search uses HOME, the Pressure Vessel import, then /etc/xdg when XDG dirs are absent");
         // XDG Base Directory spec: relative XDG_CONFIG_HOME / XDG_CONFIG_DIRS / XDG_RUNTIME_DIR must be ignored.
         const auto cRel = linuxOpenXrManifestCandidates(L"relative/xdg", L"/home/pilot", L"rel/dir:/opt/xdg");
-        check(cRel.size() == 2 &&
-                  cRel[0] == L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json" &&
-                  cRel[1] == L"Z:\\opt\\xdg\\openxr\\1\\active_runtime.json",
+        check(cRel.size() == 4 &&
+                  cRel[1] == L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json" &&
+                  cRel[3] == L"Z:\\opt\\xdg\\openxr\\1\\active_runtime.json",
               "linuxOpenXrManifestCandidates ignores relative XDG_CONFIG_HOME and relative XDG_CONFIG_DIRS entries");
         const auto cRelAll = linuxOpenXrManifestCandidates(L"relative/xdg", L"relative/home", L"rel/only");
-        check(cRelAll.size() == 1 && cRelAll[0] == L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.json",
-              "linuxOpenXrManifestCandidates ignores relative HOME and falls back to /etc/xdg when all dirs are relative");
+        check(cRelAll.size() == 4 && cRelAll[1] == imported &&
+                  cRelAll[3] == L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.json",
+              "Linux runtime search ignores relative HOME and checks both system locations when all XDG dirs are relative");
+        const auto mappedHome = linuxOpenXrManifestCandidates(L"", L"Z:\\home\\A Pilot", L"/opt/XR Runtime");
+        check(mappedHome.size() == 4 && mappedHome[0] == L"Z:\\home\\A Pilot\\.config\\openxr\\1\\active_runtime.x86_64.json" &&
+                  mappedHome[2] == L"Z:\\opt\\XR Runtime\\openxr\\1\\active_runtime.x86_64.json",
+              "Linux runtime search accepts a fully qualified mapped home and preserves XDG path case and spaces");
+        const auto relativeDrive = linuxOpenXrManifestCandidates(L"", L"Z:home", L"/opt/xdg");
+        check(relativeDrive.size() == 2 && relativeDrive[0] == L"Z:\\opt\\xdg\\openxr\\1\\active_runtime.x86_64.json",
+              "Linux runtime search ignores drive-relative mapped home hints");
         const auto ws = linuxCompositorSocketPaths(L"/run/user/1000", VrPlatform::Wivrn);
         check(ws.size() == 2 &&
                   ws[0] == L"Z:\\run\\user\\1000\\wivrn\\comp_ipc" &&
@@ -6688,6 +6700,90 @@ void testVrHeadsetDetection() {
                   isPosixSharedLibraryPath(L"/app/lib/libopenxr_monado.so.1") &&
                   !isPosixSharedLibraryPath(L"C:\\SteamVR\\steamxr.dll"),
               "isPosixSharedLibraryPath recognizes .so and versioned .so.N paths");
+    }
+    {
+        const std::map<std::wstring, std::wstring> environment = {
+            {L"WINE_HOST_XDG_CONFIG_DIRS", L"/pressure-vessel/xdg"},
+            {L"XDG_CONFIG_DIRS", L"/etc/xdg"},
+            {L"XDG_RUNTIME_DIR", L"/run/user/1000"},
+            {L"HOME", L"not-an-absolute-path"},
+            {L"WINEHOMEDIR", L"\\??\\Z:\\home\\player"},
+        };
+        const auto wine = readWineOpenXrEnvironment([&](const wchar_t* key) {
+            const auto value = environment.find(key);
+            return value == environment.end() ? std::wstring() : value->second;
+        });
+        const auto candidates = linuxOpenXrManifestCandidates(wine.configHome, wine.home, wine.configDirs);
+        check(candidates == std::vector<std::wstring>{
+                  L"Z:\\home\\player\\.config\\openxr\\1\\active_runtime.x86_64.json",
+                  L"Z:\\home\\player\\.config\\openxr\\1\\active_runtime.json",
+                  L"Z:\\pressure-vessel\\xdg\\openxr\\1\\active_runtime.x86_64.json",
+                  L"Z:\\pressure-vessel\\xdg\\openxr\\1\\active_runtime.json"} &&
+                  wine.runtimeDir == L"/run/user/1000",
+              "Wine selects the host XDG directories, the mapped home and a plain runtime-dir fallback");
+        const auto unmapped = linuxOpenXrManifestCandidates(L"", L"\\??\\unix\\home\\player", L"/etc/xdg");
+        check(unmapped == std::vector<std::wstring>{L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.x86_64.json",
+                                                  L"Z:\\etc\\xdg\\openxr\\1\\active_runtime.json"},
+              "an unmapped NT Unix home adds no Windows-readable runtime candidate");
+
+        const std::wstring dir = fresh("linux-openxr-selection");
+        const std::wstring abi = P(dir, L"active_runtime.x86_64.json");
+        const std::wstring generic = P(dir, L"active_runtime.json");
+        check(writeAll(generic, R"({"runtime":{"name":"WiVRn","library_path":"libopenxr_wivrn.so"}})"),
+              "stage the fallback runtime");
+        const auto fallback = readFirstLinuxOpenXrManifest({abi, generic});
+        check(fallback.valid && fallback.jsonPath == generic, "an absent ABI manifest allows the generic runtime");
+        check(writeAll(abi, "broken manifest"), "stage the malformed ABI runtime");
+        const auto malformed = readFirstLinuxOpenXrManifest({abi, generic});
+        check(malformed.jsonExists && !malformed.valid && malformed.jsonPath == abi,
+              "an existing malformed ABI manifest leaves the runtime unverified");
+    }
+    if (runningUnderWine() && g_scratch.compare(0, 3, L"Z:\\") == 0) {
+        VrProbeOptions opts;
+        opts.gameDir = P(g_scratch, L"Wine OpenXR");
+        const std::wstring bridge = P(opts.gameDir, L"wineopenxr64.json");
+        const std::wstring host = P(opts.gameDir, L"Host Config");
+        const std::wstring plain = P(opts.gameDir, L"Win32 Config");
+        const std::wstring hostManifest = P(host, L"openxr\\1\\active_runtime.json");
+        const std::wstring hostAbiManifest = P(host, L"openxr\\1\\active_runtime.x86_64.json");
+        const auto posix = [](const std::wstring& dos) {
+            std::wstring path = dos.substr(2);
+            std::replace(path.begin(), path.end(), L'\\', L'/');
+            return path;
+        };
+        check(writeAll(P(opts.gameDir, L"Openvr\\win64\\edup_openxr.ini"),
+                       "[openxr]\nversion=1\nloader=C:\\loader.dll\ngraphics=C:\\graphics.dll\nseparate_device=1\nruntime=" +
+                           narrowUtf8(bridge) + "\n") &&
+                  writeAll(bridge, R"({"runtime":{"library_path":"wineopenxr.dll"}})") &&
+                  writeAll(hostManifest, R"({"runtime":{"name":"WiVRn","library_path":"libopenxr_wivrn.so"}})") &&
+                  writeAll(P(plain, L"openxr\\1\\active_runtime.json"),
+                           R"({"runtime":{"name":"Monado","library_path":"libopenxr_monado.so"}})"),
+              "Wine host manifest discovery fixture is staged in scratch");
+
+        const std::pair<const wchar_t*, std::wstring> replacements[] = {
+            {L"WINE_HOST_XDG_CONFIG_HOME", posix(P(opts.gameDir, L"Empty Config"))},
+            {L"WINE_HOST_XDG_CONFIG_DIRS", posix(host)},
+            {L"XDG_CONFIG_DIRS", posix(plain)},
+            {L"XR_RUNTIME_JSON", {}},
+        };
+        std::map<std::wstring, std::wstring> savedEnvironment;
+        for (const auto& entry : replacements) {
+            wchar_t oldValue[32768]{};
+            GetEnvironmentVariableW(entry.first, oldValue, _countof(oldValue));
+            savedEnvironment[entry.first] = oldValue;
+            SetEnvironmentVariableW(entry.first, entry.second.empty() ? nullptr : entry.second.c_str());
+        }
+        const auto imported = probeVrHeadset(opts);
+        check(imported.activePlatform == VrPlatform::Wivrn && imported.linuxHostRuntimePath == hostManifest,
+              "Wine probe prefers the host XDG config directories over conflicting Win32 hints");
+        const bool wroteMalformed = writeAll(hostAbiManifest, "broken manifest");
+        const auto malformed = probeVrHeadset(opts);
+        check(wroteMalformed && malformed.status == VrStatusKind::RuntimeUnverified &&
+                  malformed.linuxHostRuntimePath == hostAbiManifest,
+              "Wine probe leaves a malformed higher-priority ABI manifest unverified");
+        for (const auto& entry : savedEnvironment) {
+            SetEnvironmentVariableW(entry.first.c_str(), entry.second.empty() ? nullptr : entry.second.c_str());
+        }
     }
 
     // 5. End-to-end status resolution across platforms and states.
@@ -6720,7 +6816,7 @@ void testVrHeadsetDetection() {
         in.runningProcesses = {"vrserver.exe"};
         in.liveProbe = {true, true, false, true, false, -35, L"SteamVR/OpenXR", L"2.8.4", L""};
         const VrHeadsetReport r = resolveVrHeadsetStatus(in);
-        check(r.status == VrStatusKind::Standby && r.headsetName.empty(),
+        check(r.status == VrStatusKind::Standby && r.hasLiveResult && r.headsetName.empty(),
               "SteamVR running with XR_ERROR_FORM_FACTOR_UNAVAILABLE resolves to Standby");
     }
     {
@@ -6798,8 +6894,9 @@ void testVrHeadsetDetection() {
         VrProbeInputs in;
         in.underWine = true;
         in.runtimeSource = EffectiveRuntimeSource::None;
-        in.linuxHostRuntimePath = L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json";
-        in.linuxHostRuntimeHint = in.linuxHostRuntimePath + L" WiVRn /usr/lib/libopenxr_wivrn.so";
+        in.linuxHostManifest = parseOpenXrRuntimeJson(
+            R"({"runtime":{"name":"WiVRn","library_path":"/usr/lib/libopenxr_wivrn.so"}})",
+            L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json");
         in.runningProcesses = {"wivrn-server"};
         const VrHeadsetReport r = resolveVrHeadsetStatus(in);
         const std::string hostSnap = formatVrEnvironmentSnapshot(r);
@@ -6815,9 +6912,9 @@ void testVrHeadsetDetection() {
         VrProbeInputs customHost;
         customHost.underWine = true;
         customHost.runtimeSource = EffectiveRuntimeSource::None;
-        customHost.linuxHostRuntimePath = L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json";
-        customHost.linuxHostRuntimeName = L"CustomLinuxXR";
-        customHost.linuxHostRuntimeHint = customHost.linuxHostRuntimePath + L" CustomLinuxXR /usr/lib/libcustom_xr.so";
+        customHost.linuxHostManifest = parseOpenXrRuntimeJson(
+            R"({"runtime":{"name":"CustomLinuxXR","library_path":"/usr/lib/libcustom_xr.so"}})",
+            in.linuxHostManifest.jsonPath);
         const VrHeadsetReport chRep = resolveVrHeadsetStatus(customHost);
         check(chRep.status == VrStatusKind::NotConfigured &&
                   evaluateVrLaunchPreflight(chRep) == VrPreflightWarning::NoRuntime &&
@@ -6831,12 +6928,38 @@ void testVrHeadsetDetection() {
         in.runtimeSource = EffectiveRuntimeSource::Registry;
         in.activeRuntimePath = L"C:\\windows\\system32\\wineopenxr64.json";
         in.activeManifest = {true, in.activeRuntimePath, L"", L"C:\\windows\\system32\\wineopenxr.dll", true, true};
-        in.linuxHostRuntimeHint = L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json WiVRn /usr/lib/libopenxr_wivrn.so";
+        in.linuxHostManifest = parseOpenXrRuntimeJson(
+            R"({"runtime":{"name":"WiVRn","library_path":"/usr/lib/libopenxr_wivrn.so"}})",
+            L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json");
         in.runningProcesses = {"wivrn-ipc"};
         const VrHeadsetReport r = resolveVrHeadsetStatus(in);
-        check(r.status == VrStatusKind::Standby && r.activePlatform == VrPlatform::Wivrn &&
+        check(r.status == VrStatusKind::HeadsetUnverified && r.activePlatform == VrPlatform::Wivrn &&
                   r.runtimeDisplayName == L"WiVRn" && !r.runtimeMismatch,
               "Proton wineopenxr64.json with Linux host WiVRn hint classifies as WiVRn with wivrn-ipc active");
+
+        in.liveProbe = {true, true, false, false, false, -51, L"", L"", L""};
+        const VrHeadsetReport unavailable = resolveVrHeadsetStatus(in);
+        check(unavailable.status == VrStatusKind::RuntimeUnverified && unavailable.openXrResult == -51 &&
+                  unavailable.mismatchRuntimeName == L"WiVRn" &&
+                  evaluateVrLaunchPreflight(unavailable) == VrPreflightWarning::None,
+              "a visible WiVRn service does not imply standby when the Proton bridge cannot open its runtime");
+        const auto refreshed = mergeStaticRefreshWithLive(r, unavailable, 5000);
+        check(refreshed.status == VrStatusKind::RuntimeUnverified && refreshed.mismatchRuntimeName == L"WiVRn",
+              "a static refresh keeps the live runtime failure while its evidence is recent");
+        check(mergeStaticRefreshWithLive(r, refreshed, 30000).status == VrStatusKind::HeadsetUnverified,
+              "the bridge's live runtime failure expires under Proton");
+    }
+    {
+        VrProbeInputs in;
+        in.underWine = true;
+        in.runtimeSource = EffectiveRuntimeSource::Registry;
+        in.activeRuntimePath = L"C:\\openxr\\wineopenxr64.json";
+        in.activeManifest = {true, in.activeRuntimePath, L"", L"C:\\windows\\system32\\wineopenxr.dll", true, true};
+        in.runningProcesses = {"wivrn-server"};
+        const VrHeadsetReport r = resolveVrHeadsetStatus(in);
+        check(r.status == VrStatusKind::RuntimeUnverified && !r.runtimeMismatch && !r.hasLiveResult &&
+                  r.mismatchRuntimeName == L"WiVRn" && evaluateVrLaunchPreflight(r) == VrPreflightWarning::None,
+              "a running WiVRn host with an unidentified Proton bridge is informational and leaves Play VR available");
     }
     // XR_ERROR_INSTANCE_LOST (-13) on xrCreateInstance resolves to Standby when service is up, RuntimeInactive when off.
     {
@@ -7113,17 +7236,23 @@ void testVrHeadsetDetection() {
         VrProbeInputs staticStillUp = liveIn;
         staticStillUp.liveProbe = {};
         const VrHeadsetReport mergedUp =
-            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), liveReady);
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), liveReady, 5000);
         check(mergedUp.status == VrStatusKind::Ready && mergedUp.hasLiveResult &&
                   mergedUp.headsetName == L"Meta Quest 3" && !mergedUp.headsetFromUsb &&
                   mergedUp.runtimeDisplayName == L"Virtual Desktop (VDXR)" && mergedUp.runtimeVersion == L"1.0.29",
               "static refresh while service stays up preserves Ready, headset name, and runtime version");
 
+        const VrHeadsetReport windowsAfterInterval =
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), mergedUp, 30000);
+        check(windowsAfterInterval.status == VrStatusKind::Ready && windowsAfterInterval.hasLiveResult &&
+                  windowsAfterInterval.headsetName == L"Meta Quest 3",
+              "native Windows keeps a verified headset while its runtime stays active");
+
         // Static refresh after user closes VR runtime drops cleanly to RuntimeInactive.
         VrProbeInputs staticClosed = staticStillUp;
         staticClosed.runningProcesses.clear();
         const VrHeadsetReport mergedDown =
-            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticClosed), liveReady);
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticClosed), liveReady, 5000);
         check(mergedDown.status == VrStatusKind::RuntimeInactive && !mergedDown.hasLiveResult &&
                   mergedDown.headsetName.empty(),
               "static refresh after VR service stops drops Ready to RuntimeInactive");
@@ -7135,7 +7264,7 @@ void testVrHeadsetDetection() {
                                          L"C:\\SteamVR\\steamxr.dll", true, true};
         staticSwitched.runningProcesses = {"vrserver.exe"};
         const VrHeadsetReport mergedSwitch =
-            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticSwitched), liveReady);
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticSwitched), liveReady, 5000);
         check(mergedSwitch.status == VrStatusKind::Standby && !mergedSwitch.hasLiveResult &&
                   mergedSwitch.runtimeDisplayName == L"SteamVR",
               "static refresh discards old live fields when active runtime path changes");
@@ -7145,14 +7274,14 @@ void testVrHeadsetDetection() {
         timeoutIn.liveProbe = {true, true, true, false, false, -997, L"", L"", L""};
         const VrHeadsetReport liveTimedOut = resolveVrHeadsetStatus(timeoutIn);
         const VrHeadsetReport mergedTimeout =
-            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), liveTimedOut);
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), liveTimedOut, 5000);
         check(mergedTimeout.status == VrStatusKind::Error && mergedTimeout.liveProbeTimedOut &&
                   mergedTimeout.hasLiveResult && mergedTimeout.openXrResult == -997,
-              "static refresh preserves latched live probe timeout instead of reverting to Standby");
+              "static refresh preserves a latched live probe timeout");
 
         // ...and is dropped once the runtime's service stops.
         const VrHeadsetReport timeoutClosed =
-            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticClosed), liveTimedOut);
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticClosed), liveTimedOut, 5000);
         check(timeoutClosed.status == VrStatusKind::RuntimeInactive && !timeoutClosed.liveProbeTimedOut &&
                   !timeoutClosed.hasLiveResult,
               "static refresh drops a live probe timeout once the VR service stops");
@@ -7170,7 +7299,8 @@ void testVrHeadsetDetection() {
         const VrHeadsetReport wineReady = resolveVrHeadsetStatus(wineWivrn);
         VrProbeInputs wineStatic = wineWivrn;
         wineStatic.liveProbe = {};
-        const VrHeadsetReport wineMerged = mergeStaticRefreshWithLive(resolveVrHeadsetStatus(wineStatic), wineReady);
+        const VrHeadsetReport wineMerged =
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(wineStatic), wineReady, 5000);
         check(wineMerged.status == VrStatusKind::Ready && wineMerged.activePlatform == VrPlatform::Wivrn &&
                   wineMerged.headsetName == L"Meta Quest 3",
               "Wine XR_RUNTIME_JSON WiVRn preserves Ready across static refresh even when /proc is hidden");
@@ -7180,18 +7310,73 @@ void testVrHeadsetDetection() {
         VrProbeInputs wineCorrupt = wineStatic;
         wineCorrupt.activeManifest.valid = false;
         const VrHeadsetReport wineCorruptMerged =
-            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(wineCorrupt), wineReady);
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(wineCorrupt), wineReady, 5000);
         check(wineCorruptMerged.status == VrStatusKind::Error && !wineCorruptMerged.hasLiveResult,
               "mergeStaticRefreshWithLive does not mask fresh static Error (corrupt JSON) with stale Ready");
 
-        // Prior RuntimeInactive live probe must NOT overwrite a fresh Standby once the user starts the service.
+        // A newly started runtime invalidates the previous inactive result.
         VrProbeInputs liveDownIn = liveIn;
         liveDownIn.runningProcesses.clear();
         liveDownIn.liveProbe = {true, true, false, false, false, -51, L"", L"", L""};
         const VrHeadsetReport liveDown = resolveVrHeadsetStatus(liveDownIn);
-        const VrHeadsetReport freshStarted = mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), liveDown);
-        check(freshStarted.status == VrStatusKind::Standby,
-              "prior RuntimeInactive live result does not overwrite fresh Standby once VR service starts");
+        const VrHeadsetReport freshStarted =
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(staticStillUp), liveDown, 5000);
+        check(freshStarted.status == VrStatusKind::Standby && !freshStarted.hasLiveResult,
+              "starting the VR service clears a prior inactive result without verifying the headset");
+
+        VrProbeInputs bridgeWivrn = wineWivrn;
+        bridgeWivrn.activeRuntimeFromEnv = false;
+        bridgeWivrn.runtimeSource = EffectiveRuntimeSource::Registry;
+        bridgeWivrn.activeRuntimePath = L"C:\\windows\\system32\\wineopenxr64.json";
+        bridgeWivrn.activeManifest = {true, bridgeWivrn.activeRuntimePath, L"", L"wineopenxr.dll", true, true};
+        bridgeWivrn.linuxHostManifest = parseOpenXrRuntimeJson(
+            R"({"runtime":{"name":"WiVRn","library_path":"/usr/lib/libopenxr_wivrn.so"}})",
+            L"Z:\\home\\pilot\\.config\\openxr\\1\\active_runtime.json");
+        bridgeWivrn.runningProcesses = {"wivrn-ipc"};
+        const VrHeadsetReport bridgeReady = resolveVrHeadsetStatus(bridgeWivrn);
+
+        bridgeWivrn.liveProbe = {};
+        const VrHeadsetReport freshWivrn = resolveVrHeadsetStatus(bridgeWivrn);
+        const VrHeadsetReport mergedWivrn = mergeStaticRefreshWithLive(freshWivrn, bridgeReady, 29999);
+        check(mergedWivrn.status == VrStatusKind::Ready && mergedWivrn.headsetName == L"Meta Quest 3",
+              "static refresh keeps a recent live headset response for the same Proton native manifest");
+
+        const VrHeadsetReport expired =
+            mergeStaticRefreshWithLive(freshWivrn, mergedWivrn, 30000);
+        check(formatVrEnvironmentSnapshot(expired).find("status: headset_unverified\r\n") != std::string::npos &&
+                  !expired.hasLiveResult && expired.headsetName.empty() && expired.runtimeVersion.empty(),
+              "Wine/Proton expires old headset evidence while the runtime's service remains active");
+        const VrHeadsetReport stillUnverified = mergeStaticRefreshWithLive(freshWivrn, expired, 35000);
+        check(stillUnverified.status == VrStatusKind::HeadsetUnverified && !stillUnverified.hasLiveResult,
+              "later static polls keep the Wine/Proton headset unverified until it is probed again");
+
+        VrProbeInputs bridgeMonado = bridgeWivrn;
+        bridgeMonado.linuxHostManifest = parseOpenXrRuntimeJson(
+            R"({"runtime":{"name":"Monado","library_path":"/usr/lib/libopenxr_monado.so"}})",
+            bridgeWivrn.linuxHostManifest.jsonPath);
+        bridgeMonado.runningProcesses = {"monado-ipc"};
+        const VrHeadsetReport freshMonado = resolveVrHeadsetStatus(bridgeMonado);
+        const VrHeadsetReport mergedMonado = mergeStaticRefreshWithLive(freshMonado, bridgeReady, 5000);
+        check(mergedMonado.status == VrStatusKind::HeadsetUnverified && mergedMonado.activePlatform == VrPlatform::Monado &&
+                  !mergedMonado.hasLiveResult && mergedMonado.headsetName.empty(),
+              "switching the native runtime behind the same Proton manifest paths drops the old headset");
+
+        VrProbeInputs updatedWivrn = bridgeWivrn;
+        updatedWivrn.linuxHostManifest = parseOpenXrRuntimeJson(
+            R"({"runtime":{"name":"WiVRn","library_path":"/app/lib/libopenxr_wivrn.so"}})",
+            bridgeWivrn.linuxHostManifest.jsonPath);
+        const VrHeadsetReport switchedLibrary =
+            mergeStaticRefreshWithLive(resolveVrHeadsetStatus(updatedWivrn), bridgeReady, 5000);
+        check(switchedLibrary.status == VrStatusKind::HeadsetUnverified && !switchedLibrary.hasLiveResult,
+              "changing the native library behind one Proton manifest drops the live result even for the same platform");
+
+        VrProbeInputs bridgeUnverified = bridgeWivrn;
+        bridgeUnverified.linuxHostManifest = {};
+        bridgeUnverified.liveProbe = {true, true, false, false, false, -51, L"", L"", L""};
+        const VrHeadsetReport freshBridge =
+            mergeStaticRefreshWithLive(freshMonado, resolveVrHeadsetStatus(bridgeUnverified), 5000);
+        check(freshBridge.status == VrStatusKind::HeadsetUnverified && !freshBridge.hasLiveResult,
+              "identifying the runtime clears a prior unverified bridge result without verifying the headset");
     }
 
     // 9. Signed-manifest loader verification + real runOpenXrProbeHelper + out-of-process probe runner.

@@ -1491,7 +1491,7 @@ void saveLogs() {
         opts.allowLiveProbe = false;
         VrHeadsetReport vr = probeVrHeadset(opts);
         if (lg.vrHaveReport && LauncherState::sameInstall(lg.vrReportGameDir, g.survey.game.dir)) {
-            vr = mergeStaticRefreshWithLive(vr, lg.vrReport);
+            vr = mergeStaticRefreshWithLive(vr, lg.vrReport, GetTickCount64() - lg.vrLastLiveProbeMs);
         }
         extraEntries.push_back({L"vr-environment.txt", formatVrEnvironmentSnapshot(vr)});
     }

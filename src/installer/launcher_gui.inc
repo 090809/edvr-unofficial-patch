@@ -94,6 +94,7 @@ struct LauncherGui {
     bool vrLiveProbeTimedOut = false;  // stops spawning live probes for this session after one timeout
     uint64_t vrProbeGen = 0;
     ULONGLONG vrLastProbeMs = 0;
+    ULONGLONG vrLastLiveProbeMs = 0;
     std::wstring playCaption;        // beside the Play buttons on Screen::Play
     int playCaptionLeft = 320;       // right of visible Play buttons, in design units
     int launchBottom = kLaunchBottomWithDirect;
@@ -261,11 +262,13 @@ void startVrHeadsetProbe(VrProbeTrigger trigger, bool bypassThrottle = false) {
             lg.vrActiveProbeGameDir.clear();
             if (gen == lg.vrProbeGen) {
                 const bool sameDir = lg.vrHaveReport && sameInstallDir(lg.vrReportGameDir, probedDir);
+                const ULONGLONG completedMs = GetTickCount64();
                 const VrHeadsetReport merged =
-                    sameDir ? mergeStaticRefreshWithLive(report, lg.vrReport) : report;
+                    sameDir ? mergeStaticRefreshWithLive(report, lg.vrReport, completedMs - lg.vrLastLiveProbeMs) : report;
+                if (report.hasLiveResult) lg.vrLastLiveProbeMs = completedMs;
                 lg.vrHaveReport = true;
                 lg.vrReportGameDir = probedDir;
-                lg.vrLastProbeMs = GetTickCount64();
+                lg.vrLastProbeMs = completedMs;
                 if (merged.liveProbeTimedOut) lg.vrLiveProbeTimedOut = true;
                 lg.vrReport = merged;
             }
@@ -676,6 +679,14 @@ void paintLauncherVrCard(HDC dc) {
             badgeText = tr(L"Standby");
             badgeColour = t.warn;
             break;
+        case VrStatusKind::HeadsetUnverified:
+            badgeText = tr(L"Unverified");
+            badgeColour = t.warn;
+            break;
+        case VrStatusKind::RuntimeUnverified:
+            badgeText = tr(L"Runtime unverified");
+            badgeColour = t.warn;
+            break;
         case VrStatusKind::RuntimeInactive:
             badgeText = tr(L"Runtime off");
             badgeColour = (vr.headsetFromUsb || vr.runtimeMismatch) ? t.warn : t.muted;
@@ -719,6 +730,9 @@ void paintLauncherVrCard(HDC dc) {
     } else if (vr.status == VrStatusKind::Standby) {
         headsetLine = tr(L"Waiting for headset");
         headsetDim = true;
+    } else if (vr.status == VrStatusKind::HeadsetUnverified || vr.status == VrStatusKind::RuntimeUnverified) {
+        headsetLine = tr(L"Headset status unknown");
+        headsetDim = true;
     } else if (vr.status == VrStatusKind::NotConfigured) {
         headsetLine = tr(L"No VR runtime found");
         headsetDim = true;
@@ -727,7 +741,8 @@ void paintLauncherVrCard(HDC dc) {
         headsetDim = true;
     }
 
-    std::wstring runtimeValue = vr.runtimeDisplayName.empty() ? std::wstring(tr(L"None")) : vr.runtimeDisplayName;
+    std::wstring runtimeValue = vr.status == VrStatusKind::RuntimeUnverified ? tr(L"Wine/Proton OpenXR bridge")
+        : vr.runtimeDisplayName.empty() ? tr(L"None") : vr.runtimeDisplayName;
     if (!vr.runtimeVersion.empty() && !vr.runtimeDisplayName.empty()) {
         runtimeValue += L" " + vr.runtimeVersion;
     }
@@ -769,15 +784,30 @@ void paintLauncherVrCard(HDC dc) {
                 detailLine = tr(L"Connected and ready for VR launch.");
             }
             break;
+        case VrStatusKind::HeadsetUnverified:
         case VrStatusKind::Standby:
             if (vr.openCompositeInstalled) {
                 detailLine = tr(L"OpenComposite is installed as Elite's openvr_api.dll, so ED-UP's VR bridge is not active.");
                 detailColour = t.warn;
+            } else if (vr.status == VrStatusKind::HeadsetUnverified) {
+                detailLine = tr(L"Select Refresh to check your headset.");
             } else {
                 detailLine = fillVrPlaceholders(
                     tr(L"%s is running, but no active headset responded. Wake or connect your headset, then refresh."),
                     rtName);
             }
+            break;
+        case VrStatusKind::RuntimeUnverified:
+            if (vr.openCompositeInstalled) {
+                detailLine = tr(L"OpenComposite is installed as Elite's openvr_api.dll, so ED-UP's VR bridge is not active.");
+            } else if (!vr.mismatchRuntimeName.empty()) {
+                detailLine = fillVrPlaceholders(
+                    tr(L"%s is running on the host. This Wine/Proton session could not verify OpenXR access."),
+                    vr.mismatchRuntimeName);
+            } else {
+                detailLine = tr(L"The Wine/Proton OpenXR bridge is configured. Access to its Linux runtime could not be verified.");
+            }
+            detailColour = t.warn;
             break;
         case VrStatusKind::RuntimeInactive:
             if (vr.openCompositeInstalled) {
