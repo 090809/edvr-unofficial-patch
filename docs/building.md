@@ -100,6 +100,9 @@ Both installers start a writable launcher copy keyed by the bundled launcher
 hash. The Debian package stores it under
 `${XDG_DATA_HOME:-$HOME/.local/share}/ed-up-launcher/`. The Flatpak stores it
 under `~/.var/app/io.github.characterecho_sean.EDUP/data/ed-up-launcher/`.
+Because the Flatpak requests `--talk-name=org.freedesktop.Flatpak` to launch on
+the host and reach Steam, Proton, Wine, and OpenXR, it is not sandboxed in
+practice.
 The launcher's signed updater replaces that copy, and the Linux wrapper starts
 the replacement after the Wine or Proton process exits.
 Build logs, phase timings, and failed flat pixel fixtures are
@@ -338,6 +341,9 @@ name from the highest listed attempt and add the verified installers to the
 draft. The Linux ZIP, Debian package, and Flatpak bundle are unsigned convenience
 downloads.
 `SHA256SUMS` covers the ZIP and `SHA256SUMS-linux` covers the two installers.
+The Flatpak bundle records its build time and is not byte-reproducible across
+rebuilds, so `SHA256SUMS-linux` checks a downloaded release file rather than a
+rebuild.
 
 ```powershell
 $linuxArtifact = 'LINUX_INSTALLER_ARTIFACT_NAME'  # edvr-linux-installers-<run-id>-<attempt>
@@ -366,8 +372,10 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -no-pie -fno-pie src/installer/linux_launc
 ```
 
 Place that binary at `build\ed-up-launcher-linux` in the Windows checkout before
-running `package.bat`. Actions supplies it when the Linux entry-point job
-succeeds. The packager reports when the entry point is absent.
+running `package.bat`. `build\full_build_receipt.json` does not cover that Linux
+binary, so rebuild or remove any copy left from an earlier commit; the packager
+logs its hash when present and reports when it is absent. Actions builds it fresh
+from the same commit and supplies it when the Linux entry-point job succeeds.
 
 `package.bat` prints the signing command when it finishes.
 Run `python tools\sign_manifest.py sign
@@ -383,11 +391,11 @@ same bytes, and it removes older `ed-up-dlss-*.zip`, `ed-up-xess-*.zip` and `ed-
 ### Build the Linux installers locally
 
 After `package.bat` and manifest verification, build the `.deb` and `.flatpak`
-on Linux from the same checkout's `dist/` directory. The checkout needs the
-managed Linux launcher wrapper. `--release-dir` checks the
+on Linux from the same checkout's `dist/` directory. `--release-dir` checks the
 release version, launcher asset name, size, and SHA-256 against
 `ed-up-manifest-v3.json`. It verifies the manifest against the release keys
-when `ed-up-manifest-v3.json.sig` is present. The packager writes both installers to `dist/` by
+when `ed-up-manifest-v3.json.sig` is present, and prints a notice on stderr when
+the signature file is absent. The packager writes both installers to `dist/` by
 default and needs `dpkg-deb`, `flatpak`, and AppStream Compose (`appstream-compose`
 on Debian and Ubuntu). From the checkout root, with
 `version` set to the version passed to `package.bat`, run the following.

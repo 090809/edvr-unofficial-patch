@@ -19,6 +19,28 @@ sys.dont_write_bytecode = True
 from linux_desktop_window import identify_window  # noqa: E402
 
 
+ALREADY_RUNNING_MESSAGE = "ED-UP Launcher is already open. Use your desktop's task switcher to return to it."
+
+
+def notify_already_running():
+    print(f"ED-UP: {ALREADY_RUNNING_MESSAGE}", file=sys.stderr)
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    commands = (
+        (("notify-send", "ED-UP Launcher", ALREADY_RUNNING_MESSAGE), 3),
+        (("zenity", "--info", "--no-markup", "--title", "ED-UP Launcher", "--text", ALREADY_RUNNING_MESSAGE), None),
+        (("kdialog", "--title", "ED-UP Launcher", "--msgbox", ALREADY_RUNNING_MESSAGE), None),
+    )
+    for command, timeout in commands:
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return
+
+
 def open_host_folder(path):
     if not path.is_absolute() or not path.is_dir():
         return False
@@ -131,6 +153,7 @@ def main(arguments):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            notify_already_running()
             return 0
         if not exe.is_file():
             if backup.is_file():

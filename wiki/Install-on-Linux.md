@@ -6,13 +6,13 @@ The Linux launcher runs on x86-64 desktop PCs with Intel or AMD processors and o
 
 Download `ed-up-launcher-linux-<version>.deb` for Debian or Ubuntu, or `ed-up-launcher-linux-<version>.flatpak` for a software center with Flatpak support, from the [release](https://github.com/characterecho-sean/ed-unofficial-patch/releases/latest). Both installers are unsigned convenience downloads. Check them against `SHA256SUMS-linux`.
 
-Open the download with your software center and install it once. Then open **ED-UP Launcher** from your app menu. The menu entry uses the ED-UP icon and launches without a terminal. The Flatpak has permission to start the launcher on the host so it can use the existing game prefix and OpenXR runtime.
+Open the download with your software center and install it once. Then open **ED-UP Launcher** from your app menu. The menu entry uses the ED-UP icon and launches without a terminal. The Flatpak requests `--talk-name=org.freedesktop.Flatpak` so it can start the launcher on the host and reach your existing game prefix, Proton or Wine runner, and OpenXR runtime. Because it runs on the host, the Flatpak is not sandboxed in practice.
 
 If both Steam and Epic copies of Elite are installed, choose the store when the launcher opens. If Steam or Epic has multiple copies, choose the game folder. The chooser uses Zenity or KDialog from your desktop. The installed command also accepts `--store steam` and `--store epic`.
 
 Use the launcher's **Download & update** button when a signed release is available. If it includes a newer launcher, ED-UP updates your user copy and reopens automatically. If the patch also needs updating, ED-UP asks before changing the game files. This works with both the Debian package and the Flatpak bundle.
 
-The installed launcher opens one window at a time. If it is already open, use your desktop's task switcher to return to it.
+The installed launcher opens one window at a time. Starting it again prints a notice and shows a desktop notification or message; use your desktop's task switcher to return to the existing window.
 
 ## Steam
 

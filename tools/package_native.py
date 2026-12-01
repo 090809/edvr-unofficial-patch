@@ -586,15 +586,10 @@ def linux_wrapper_members(root):
             (root / "tools" / LINUX_EPIC_LIBRARY, LINUX_EPIC_LIBRARY)]
 
 
-def managed_linux_wrapper_available(root):
-    wrapper = root / "tools" / "install_proton.py"
-    return wrapper.is_file() and b'INSTALLED_LAUNCHER_ENV = ' in wrapper.read_bytes()
-
-
 def _launcher_linux_members(root):
     """(source, archive name) of the launcher's Linux ZIP."""
     binary = root / "build" / LAUNCHER_LINUX_BINARY
-    native = [(binary, LAUNCHER_LINUX_DESKTOP)] if binary.is_file() and managed_linux_wrapper_available(root) else []
+    native = [(binary, LAUNCHER_LINUX_DESKTOP)] if binary.is_file() else []
     return native + [(root / "build" / LAUNCHER_ASSET, LAUNCHER_ASSET), *linux_wrapper_members(root),
             (root / LAUNCHER_LINUX_SH, LAUNCHER_LINUX_SH),
             (root / "release" / LAUNCHER_LINUX_PROTONTRICKS, LAUNCHER_LINUX_PROTONTRICKS),
@@ -647,13 +642,13 @@ def package(root, version, no_dlss=False, dry_run=False):
     linux_binary = root / "build" / LAUNCHER_LINUX_BINARY
     if linux_binary.exists() or linux_binary.is_symlink():
         _validate_linux_launcher(linux_binary)
+        print("[edup] optional Linux desktop entry point: %s (sha256 %s; not covered by full_build_receipt.json)" % (
+            linux_binary, _sha256_file(linux_binary)[:16]))
     else:
         print("[edup] optional Linux desktop entry point absent; the portable ZIP includes its shell launcher")
     wrapper = (root / "tools" / "install_proton.py").read_bytes()
     if not wrapper.startswith(b"#!/usr/bin/env python3\n") or b"\r" in wrapper:
         raise ValueError("Linux launcher wrapper needs a Python 3 shebang and LF line endings")
-    if linux_binary.is_file() and not managed_linux_wrapper_available(root):
-        print("[edup] optional Linux desktop entry point omitted; the managed Linux wrapper is unavailable")
     helpers = wrapper_missing_helpers(root, launcher_linux)
     if helpers:
         raise ValueError("tools/install_proton.py imports %s, which the launcher's Linux ZIP does not carry: "
@@ -823,7 +818,7 @@ def self_test():
             source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(b"payload")
         (root / "tools").mkdir(exist_ok=True)
         wrapper_source = root / "tools" / "install_proton.py"
-        wrapper_fixture = b"#!/usr/bin/env python3\nINSTALLED_LAUNCHER_ENV = 'fixture'\nprint('fixture')\n"
+        wrapper_fixture = b"#!/usr/bin/env python3\nprint('fixture')\n"
         wrapper_source.write_bytes(wrapper_fixture)
         epic_library_source = root / "tools" / LINUX_EPIC_LIBRARY
         epic_library_source.write_bytes(b"# Epic discovery fixture\n")
@@ -1018,7 +1013,12 @@ def self_test():
             artifacts = [*archives, checksums]
             old_archives = {path: path.read_bytes() for path in artifacts}
             linux_binary.unlink()
-            assert package(root, "1.2.3", no_dlss=True, dry_run=True) == 0
+            import contextlib, io
+            without_elf_out = io.StringIO()
+            with contextlib.redirect_stdout(without_elf_out):
+                assert package(root, "1.2.3", no_dlss=True, dry_run=True) == 0
+            assert "optional Linux desktop entry point absent" in without_elf_out.getvalue(), without_elf_out.getvalue()
+            assert "full_build_receipt.json" not in without_elf_out.getvalue(), without_elf_out.getvalue()
             assert all(path.read_bytes() == old_archives[path] for path in artifacts)
             assert package(root, "1.2.3", no_dlss=True) == 0
             with zipfile.ZipFile(archives[1]) as archive_without_elf:
@@ -1026,14 +1026,14 @@ def self_test():
                 assert {LAUNCHER_LINUX_SH, LAUNCHER_LINUX_WRAPPER, LAUNCHER_ASSET} <= set(archive_without_elf.namelist())
             assert archives[0].read_bytes() == old_archives[archives[0]]
             linux_binary.write_bytes(linux_fixture)
-            assert package(root, "1.2.3", no_dlss=True) == 0
+            with_elf_out = io.StringIO()
+            with contextlib.redirect_stdout(with_elf_out):
+                assert package(root, "1.2.3", no_dlss=True) == 0
+            assert _sha256_file(linux_binary)[:16] in with_elf_out.getvalue(), with_elf_out.getvalue()
+            assert "not covered by full_build_receipt.json" in with_elf_out.getvalue(), with_elf_out.getvalue()
             assert all(path.read_bytes() == old_archives[path] for path in archives)
             # Each successful package can get a new manifest issuance time and checksum.
             old_archives[checksums] = checksums.read_bytes()
-
-            wrapper_source.write_bytes(b"#!/usr/bin/env python3\nprint('legacy fixture')\n")
-            assert LAUNCHER_LINUX_DESKTOP not in {name for _, name in _launcher_linux_members(root)}
-            wrapper_source.write_bytes(wrapper_fixture)
 
             for missing_file in (wrapper_source, epic_library_source, launcher_sh_source,
                                  launcher_protontricks_source, launcher_readme_source):
@@ -1216,7 +1216,6 @@ def self_test():
             # The manual-install archive carries both settings files.
             with zipfile.ZipFile(root / "dist" / "ed-up-1.2.7.zip") as archive:
                 assert "edup-flat.ini" in set(archive.namelist()) and "edup.ini" in set(archive.namelist())
-            import contextlib, io
             refusal = io.StringIO()  # argparse's usage text: expected, so not echoed raw
             try:
                 with contextlib.redirect_stderr(refusal):

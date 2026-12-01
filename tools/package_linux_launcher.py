@@ -22,8 +22,7 @@ from xml.sax.saxutils import escape
 
 sys.dont_write_bytecode = True  # --dry-run must leave a clean checkout untouched.
 from gen_installer_rc import launcher_icon_png  # noqa: E402
-from package_native import (LAUNCHER_ASSET, linux_wrapper_members, managed_linux_wrapper_available,
-                            wrapper_missing_helpers)  # noqa: E402
+from package_native import LAUNCHER_ASSET, linux_wrapper_members, wrapper_missing_helpers  # noqa: E402
 from sign_manifest import MANIFEST_NAME, SIGNATURE_NAME, header_keys, load_manifest, p256_verify, read_signature  # noqa: E402
 
 
@@ -106,7 +105,8 @@ def stage_application(destination, launcher_data, version, *, flatpak, timestamp
     release_type = "stable" if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) else "development"
     host_requirements = (
         "\n    <p>Requires an installation of Elite Dangerous: Odyssey, Python 3, and the game's configured "
-        "Proton or Wine runner on the host. This package starts the launcher on the host to use that setup.</p>"
+        "Proton or Wine runner on the host. This package starts the launcher on the host to use that setup, "
+        "so it is not sandboxed.</p>"
         if flatpak else ""
     )
     screenshots = f"""
@@ -238,7 +238,8 @@ def build_flatpak(tree, output, launcher_data, version, timestamp):
 def release_launcher(directory, version):
     data = (directory / MANIFEST_NAME).read_bytes()
     signature_path = directory / SIGNATURE_NAME
-    if signature_path.exists() or signature_path.is_symlink():
+    signed = signature_path.exists() or signature_path.is_symlink()
+    if signed:
         try:
             signature = read_signature(signature_path.read_text(encoding="ascii"))
         except UnicodeDecodeError:
@@ -257,6 +258,9 @@ def release_launcher(directory, version):
     launcher_data = exe.read_bytes()
     if len(launcher_data) != launcher["size"] or hashlib.sha256(launcher_data).hexdigest() != launcher["sha256"]:
         raise ValueError(f"{exe} does not match the size or SHA-256 in {MANIFEST_NAME}")
+    if not signed:
+        print(f"package_linux_launcher: {SIGNATURE_NAME} is absent; {MANIFEST_NAME} was not signature-checked",
+              file=sys.stderr, flush=True)
     return exe, launcher_data, manifest["issued"]
 
 
@@ -271,8 +275,6 @@ def package(exe, version, output, formats, dry_run, *, release_dir=None):
             timestamp = os.fstat(payload.fileno()).st_mtime_ns // 1_000_000_000
     if not launcher.startswith(b"MZ"):
         raise ValueError(f"expected the Windows launcher executable: {exe}")
-    if not managed_linux_wrapper_available(ROOT):
-        raise ValueError("the managed Linux wrapper is required to package installers")
     helpers = wrapper_missing_helpers(ROOT, linux_wrapper_members(ROOT))
     if helpers:
         raise ValueError("the Linux wrapper's packaged modules are missing: " + ", ".join(helpers))
@@ -328,10 +330,6 @@ def self_test():
     from io import StringIO
     from unittest.mock import patch
 
-    def fixture_package(command):
-        with patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
-            return main(command)
-
     website_icon = (ROOT / "site/ed-up-launcher.png").read_bytes()
     assert website_icon[:8] == b"\x89PNG\r\n\x1a\n"
     assert int.from_bytes(website_icon[16:20], "big") == int.from_bytes(website_icon[20:24], "big") == 128
@@ -374,6 +372,7 @@ def self_test():
             release = metainfo.find("releases/release")
             assert release.get("version") == "0.23.0~rc1" and release.get("type") == "development"
             if flatpak:
+                assert "not sandboxed" in "".join(metainfo.find("description").itertext())
                 screenshot = metainfo.find("screenshots/screenshot/image")
                 assert screenshot.text == (
                     "https://characterecho-sean.github.io/ed-unofficial-patch/ed-up-launcher-screenshot.png"
@@ -398,22 +397,17 @@ def self_test():
             assert runs_launcher(71, exe.stat(), proc=proc), "a namespace map can report a different device number"
             (process / "maps").write_bytes(os.fsencode(mapped + str(same_executable) + "\n"))
             assert not runs_launcher(71, exe.stat(), proc=proc), "a matching inode alone is insufficient"
-            if managed_linux_wrapper_available(ROOT):
-                for package in ("native", "flatpak"):
-                    installed_update_self_test(root / package / APP_DIR, root / f"{package} data",
-                                               flatpak=package == "flatpak")
-            else:
-                print("package_linux_launcher: installed lifecycle test requires the managed launcher wrapper")
+            for package in ("native", "flatpak"):
+                installed_update_self_test(root / package / APP_DIR, root / f"{package} data",
+                                           flatpak=package == "flatpak")
         if shutil.which("dpkg-deb"):
             output = root / "installers"
             command = ["0.23.0-rc1", "--launcher-exe", str(exe), "--output", str(output), "--format", "deb"]
-            with patch(__name__ + ".managed_linux_wrapper_available", return_value=False), redirect_stderr(StringIO()) as errors:
-                assert main(command + ["--dry-run"]) == 1 and "managed Linux wrapper" in errors.getvalue()
-            assert fixture_package(command + ["--dry-run"]) == 0
+            assert main(command + ["--dry-run"]) == 0
             assert not output.exists()
             previous_umask = os.umask(0o077)
             try:
-                assert fixture_package(command) == 0
+                assert main(command) == 0
             finally:
                 os.umask(previous_umask)
             deb = output / "ed-up-launcher-linux-0.23.0-rc1.deb"
@@ -423,7 +417,7 @@ def self_test():
             assert recommends == "zenity | kdialog, libxres1"
             subprocess.run(["dpkg", "--compare-versions", version, "lt", "0.23.0"], check=True)
             for tag, expected in (("0.23.0-rc-1", "0.23.0~rc-1-1"), ("0.23.0-rc.1", "0.23.0~rc.1")):
-                assert fixture_package([tag, *command[1:]]) == 0
+                assert main([tag, *command[1:]]) == 0
                 tagged = output / f"ed-up-launcher-linux-{tag}.deb"
                 assert subprocess.check_output(["dpkg-deb", "-f", str(tagged), "Version"], text=True).strip() == expected
                 subprocess.run(["dpkg", "--compare-versions", expected, "lt", "0.23.0"], check=True)
@@ -463,13 +457,13 @@ def self_test():
                 build = ["0.23.0", "--launcher-exe", str(exe), "--output", str(retry_output)]
                 with patch.dict(os.environ, PATH=str(failing_tools) + os.pathsep + os.environ.get("PATH", os.defpath)):
                     with redirect_stderr(StringIO()) as errors:
-                        assert fixture_package(build + ["--dry-run"]) == 1
+                        assert main(build + ["--dry-run"]) == 1
                         assert "install AppStream Compose" in errors.getvalue(), errors.getvalue()
                     assert not retry_output.exists()
                     composer.write_text('#!/bin/sh\n[ "$1" = validate ] && exit 0\n'
                                         '[ "$2" = --help ] && exit 0\nexit 17\n', encoding="utf-8")
                     with redirect_stderr(StringIO()) as errors:
-                        assert fixture_package(build) == 1
+                        assert main(build) == 1
                         assert "exit status 17" in errors.getvalue(), errors.getvalue()
                 assert list(retry_output.iterdir()) == []
                 publication_self_test(build + ["--format", "flatpak", "--format", "deb"], retry_output, failing_tools)
@@ -478,6 +472,8 @@ def self_test():
 
 
 def release_input_self_test(root):
+    from contextlib import redirect_stderr
+    from io import StringIO
     from unittest.mock import patch
     from sign_manifest import RFC_KEY, RFC_PUBLIC, _fixture_manifest, p256_sign
 
@@ -497,10 +493,9 @@ def release_input_self_test(root):
     assert result.returncode == 1 and "does not match the size or SHA-256" in result.stderr, result.stderr
     assert not output.exists()
     exe.write_bytes(launcher)
-    with patch(__name__ + ".managed_linux_wrapper_available", return_value=False):
-        assert main(command + ["--dry-run"]) == 1
-    with patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
+    with redirect_stderr(StringIO()) as errors:
         assert main(command + ["--dry-run"]) == 0
+    assert SIGNATURE_NAME in errors.getvalue() and "not signature-checked" in errors.getvalue(), errors.getvalue()
     assert not output.exists()
 
     signature_path = release / SIGNATURE_NAME
@@ -511,11 +506,14 @@ def release_input_self_test(root):
 
     signature = p256_sign(int(RFC_KEY, 16), manifest_path.read_bytes())
     signature_path.write_text(signature.hex(), encoding="ascii")
-    with patch(__name__ + ".header_keys", return_value=[bytes.fromhex(RFC_PUBLIC)]), \
-            patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
-        assert main(command) == 0
+    with patch(__name__ + ".header_keys", return_value=[bytes.fromhex(RFC_PUBLIC)]):
+        with redirect_stderr(StringIO()) as errors:
+            assert main(command) == 0
+        assert errors.getvalue() == "", errors.getvalue()
         manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
-        assert main(command + ["--dry-run"]) == 1
+        with redirect_stderr(StringIO()) as errors:
+            assert main(command + ["--dry-run"]) == 1
+        assert "does not verify against a release key" in errors.getvalue(), errors.getvalue()
     unpacked = root / "release deb"
     subprocess.run(["dpkg-deb", "-x", str(output / "ed-up-launcher-linux-1.0.0.deb"), str(unpacked)], check=True)
     assert (unpacked / "usr" / APP_DIR / LAUNCHER_ASSET).read_bytes() == b"MZ preview fixture"
@@ -553,7 +551,7 @@ def publication_self_test(command, output, packagers):
     deb = output / "ed-up-launcher-linux-0.23.0.deb"
     bundle = output / "ed-up-launcher-linux-0.23.0.flatpak"
     env = {"PATH": str(packagers) + os.pathsep + os.environ.get("PATH", os.defpath)}
-    with patch.dict(os.environ, env), patch(__name__ + ".managed_linux_wrapper_available", return_value=True):
+    with patch.dict(os.environ, env):
         with patch("os.link", side_effect=interrupt_after_publish):
             assert main(command) == 1
         assert list(output.iterdir()) == [deb]
@@ -731,7 +729,38 @@ def installed_update_self_test(library, data, *, flatpak):
         assert barrier.with_suffix(".ready").is_file(), "the runner did not start"
         supervisor.kill()
         supervisor.wait(timeout=5)
-        assert subprocess.check_output(launch, env=env, text=True, timeout=5) == ""
+        notified = steam / "already-running-notice"
+        recorder = '#!/bin/sh\nprintf "%s\\n" "$0" "$@" > "$EDUP_TEST_NOTICE_LOG"\nexit 0\n'
+        for name in ("notify-send", "zenity", "kdialog"):
+            tool = opener.parent / name
+            tool.write_text(recorder, encoding="utf-8")
+            tool.chmod(0o700)
+        headless = subprocess.run(launch, env=dict(env, EDUP_TEST_NOTICE_LOG=str(notified)),
+                                  capture_output=True, text=True, timeout=5, check=False)
+        assert headless.returncode == 0 and headless.stdout == ""
+        assert "already open" in headless.stderr, headless.stderr
+        assert not notified.exists(), "headless second start should not invoke a desktop notifier"
+        desktop_notify = subprocess.run(launch, env=dict(env, DISPLAY=":99", EDUP_TEST_NOTICE_LOG=str(notified)),
+                                        capture_output=True, text=True, timeout=5, check=False)
+        assert desktop_notify.returncode == 0 and desktop_notify.stdout == ""
+        assert "already open" in desktop_notify.stderr, desktop_notify.stderr
+        lines = notified.read_text(encoding="utf-8").splitlines()
+        assert lines[0].endswith("/notify-send") and "already open" in lines[-1], lines
+        (opener.parent / "notify-send").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        notified.unlink()
+        desktop_zenity = subprocess.run(launch, env=dict(env, DISPLAY=":99", EDUP_TEST_NOTICE_LOG=str(notified)),
+                                        capture_output=True, text=True, timeout=5, check=False)
+        assert desktop_zenity.returncode == 0 and desktop_zenity.stdout == ""
+        lines = notified.read_text(encoding="utf-8").splitlines()
+        assert lines[0].endswith("/zenity") and "--info" in lines and "already open" in lines[-1], lines
+        (opener.parent / "zenity").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        notified.unlink()
+        desktop_kdialog = subprocess.run(launch, env=dict(env, WAYLAND_DISPLAY="wayland-0",
+                                                          EDUP_TEST_NOTICE_LOG=str(notified)),
+                                         capture_output=True, text=True, timeout=5, check=False)
+        assert desktop_kdialog.returncode == 0 and desktop_kdialog.stdout == ""
+        lines = notified.read_text(encoding="utf-8").splitlines()
+        assert lines[0].endswith("/kdialog") and "--msgbox" in lines and "already open" in lines[-1], lines
     finally:
         barrier.unlink()
         if supervisor.poll() is None:
@@ -750,12 +779,9 @@ def main(argv=None):
     parser.add_argument("--format", choices=("deb", "flatpak"), action="append")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--check-wrapper", action="store_true", help="check for the managed Linux launcher wrapper")
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
-    if args.check_wrapper:
-        return 0 if managed_linux_wrapper_available(ROOT) else 1
     if args.version is None:
         parser.error("version is required")
     try:
