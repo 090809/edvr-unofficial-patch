@@ -17,6 +17,10 @@ struct Row {
 };
 
 const Row kRows[] = {
+    {L"Minimize", L"Minimieren", L"Minimizar", L"R\u00e9duire", L"Minimizar", L"\u0421\u0432\u0435\u0440\u043d\u0443\u0442\u044c"},
+    {L"Maximize", L"Maximieren", L"Maximizar", L"Agrandir", L"Maximizar", L"\u0420\u0430\u0437\u0432\u0435\u0440\u043d\u0443\u0442\u044c"},
+    {L"Restore", L"Wiederherstellen", L"Restaurar", L"Restaurer", L"Restaurar", L"\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c"},
+    {L"Close", L"Schlie\u00dfen", L"Cerrar", L"Fermer", L"Fechar", L"\u0417\u0430\u043a\u0440\u044b\u0442\u044c"},
     {L"Setup", L"Einrichtung", L"Instalaci\u00f3n", L"Installation", L"Instala\u00e7\u00e3o", L"\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430"},
     {L"Settings", L"Einstellungen", L"Ajustes", L"R\u00e9glages", L"Configura\u00e7\u00f5es", L"\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438"},
     {L"Browse...", L"Durchsuchen...", L"Examinar...", L"Parcourir...", L"Procurar...", L"\u041e\u0431\u0437\u043e\u0440..."},
@@ -39,6 +43,12 @@ const Row kRows[] = {
     {L"Start Elite directly (no Frontier launcher)", L"Elite direkt starten (ohne Frontiers Launcher)", L"Iniciar Elite directamente (sin el launcher de Frontier)", L"Lancer Elite directement (sans le launcher Frontier)", L"Iniciar Elite diretamente (sem o launcher da Frontier)", L"\u0417\u0430\u043f\u0443\u0441\u043a\u0430\u0442\u044c Elite \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e (\u0431\u0435\u0437 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 Frontier)"},
     {L"Use Frontier account login", L"Frontier-Konto zur Anmeldung nutzen", L"Usar inicio de sesi\u00f3n de cuenta Frontier", L"Utiliser la connexion par compte Frontier", L"Usar login de conta Frontier", L"\u0412\u0445\u043e\u0434\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 \u0430\u043a\u043a\u0430\u0443\u043d\u0442 Frontier"},
     {L"Close the launcher once Elite has started", L"Den Launcher schlie\u00dfen, sobald Elite l\u00e4uft", L"Cerrar el launcher cuando Elite haya arrancado", L"Fermer le launcher une fois Elite lanc\u00e9", L"Fechar o launcher quando Elite tiver iniciado", L"\u0417\u0430\u043a\u0440\u044b\u0442\u044c \u043b\u0430\u0443\u043d\u0447\u0435\u0440, \u043a\u043e\u0433\u0434\u0430 Elite \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0441\u044f"},
+    {L"Requests the selected mode in Steam. If Proton waits, close ED-UP.",
+     L"Fordert den gew\xe4hlten Modus in Steam an. Schlie\xdfe ED-UP, wenn Proton wartet.",
+     L"Solicita el modo elegido en Steam. Si Proton espera, cierra ED-UP.",
+     L"Demande le mode choisi dans Steam. Si Proton attend, fermez ED-UP.",
+     L"Solicita o modo escolhido no Steam. Se o Proton esperar, feche o ED-UP.",
+     L"\u0417\u0430\u043f\u0440\u0430\u0448\u0438\u0432\u0430\u0435\u0442 \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0439 \u0440\u0435\u0436\u0438\u043c \u0432 Steam. \u0415\u0441\u043b\u0438 Proton \u0436\u0434\u0451\u0442, \u0437\u0430\u043a\u0440\u043e\u0439\u0442\u0435 ED-UP."},
     {L"Clean purge on uninstall", L"Vollst\u00e4ndig bereinigen beim Entfernen", L"Limpieza completa al desinstalar", L"Nettoyage complet \u00e0 la d\u00e9sinstallation", L"Limpeza completa ao desinstalar", L"\u041f\u043e\u043b\u043d\u0430\u044f \u043e\u0447\u0438\u0441\u0442\u043a\u0430 \u043f\u0440\u0438 \u0443\u0434\u0430\u043b\u0435\u043d\u0438\u0438"},
     {L"Clean purge permanently deletes ED-UP settings, logs, install records, the user settings folder, and everything inside edup_backup\\ (including any backups of other mods' files or earlier edup.ini copies).",
      L"Die vollst\u00e4ndige Bereinigung l\u00f6scht ED-UP-Einstellungen, Protokolle, Installationsdaten, den Benutzereinstellungsordner und alles in edup_backup\\ dauerhaft (einschlie\u00dflich Sicherungen anderer Mods und fr\u00fcherer edup.ini-Dateien).",
@@ -214,6 +224,12 @@ const Row kRows[] = {
      L"\u041f\u043e\u043a\u0430 \u043d\u0435\u0447\u0435\u0433\u043e \u0443\u0441\u0442\u0430\u043d\u0430\u0432\u043b\u0438\u0432\u0430\u0442\u044c.\r\n\r\n\u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u0421\u043a\u0430\u0447\u0430\u0442\u044c, \u043a\u043e\u0433\u0434\u0430 \u0432 \u0440\u0430\u0437\u0434\u0435\u043b\u0435 \u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f \u043f\u043e\u044f\u0432\u0438\u0442\u0441\u044f \u0432\u0435\u0440\u0441\u0438\u044f, \u0438\u043b\u0438 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u043b\u0430\u0443\u043d\u0447\u0435\u0440 \u0441 --payload \u0438 \u043f\u0430\u043f\u043a\u043e\u0439 \u0440\u0430\u0441\u043f\u0430\u043a\u043e\u0432\u0430\u043d\u043d\u043e\u0433\u043e zip ED-UP."},
     {L"Checking for updates...", L"Suche nach Updates...", L"Buscando actualizaciones...", L"Recherche de mises \u00e0 jour...", L"Procurando atualiza\u00e7\u00f5es...", L"\u041f\u043e\u0438\u0441\u043a \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439..."},
     {L"ED-UP %s is available.", L"ED-UP %s ist verf\u00fcgbar.", L"ED-UP %s est\u00e1 disponible.", L"ED-UP %s est disponible.", L"ED-UP %s est\u00e1 dispon\u00edvel.", L"ED-UP %s \u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d."},
+    {L"Earlier update expired. Press Download for ED-UP %s.",
+     L"Vorheriges Update abgelaufen. Lade ED-UP %s herunter.",
+     L"La actualizaci\u00f3n anterior caduc\u00f3. Descarga ED-UP %s.",
+     L"La mise \u00e0 jour pr\u00e9c\u00e9dente a expir\u00e9. T\u00e9l\u00e9charge ED-UP %s.",
+     L"A atualiza\u00e7\u00e3o anterior expirou. Baixe o ED-UP %s.",
+     L"\u041f\u0440\u0435\u0436\u043d\u0435\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435 \u0443\u0441\u0442\u0430\u0440\u0435\u043b\u043e. \u0421\u043a\u0430\u0447\u0430\u0439\u0442\u0435 ED-UP %s."},
     {L"ED-UP %s package available for repair and updates.", L"ED-UP %s Paket f\u00fcr Reparatur und Updates verf\u00fcgbar.", L"Paquete de ED-UP %s disponible para reparar y actualizar.", L"Paquet ED-UP %s disponible pour r\u00e9parer et mettre \u00e0 jour.", L"Pacote ED-UP %s dispon\u00edvel para reparo e atualiza\u00e7\u00f5es.", L"\u041f\u0430\u043a\u0435\u0442 ED-UP %s \u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u0434\u043b\u044f \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f \u0438 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439."},
     {L"ED-UP %s is ready to install.", L"ED-UP %s ist bereit zur Installation.", L"ED-UP %s est\u00e1 listo para instalar.", L"ED-UP %s est pr\u00eat \u00e0 \u00eatre install\u00e9.", L"ED-UP %s est\u00e1 pronto para instalar.", L"ED-UP %s \u0433\u043e\u0442\u043e\u0432 \u043a \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0435."},
     {L"Updating the launcher...", L"Launcher wird aktualisiert...", L"Actualizando el launcher...", L"Mise \u00e0 jour du launcher...", L"Atualizando o launcher...", L"\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430..."},
@@ -345,6 +361,13 @@ const Row kRows[] = {
     {L"Refresh", L"Aktualisieren", L"Comprobar", L"Actualiser", L"Atualizar", L"\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c"},
     {L"Ready", L"Bereit", L"Listo", L"Pr\u00eat", L"Pronto", L"\u0413\u043e\u0442\u043e\u0432"},
     {L"Standby", L"Bereitschaft", L"En espera", L"En veille", L"Em espera", L"\u041e\u0436\u0438\u0434\u0430\u043d\u0438\u0435"},
+    {L"Unverified", L"Nicht best\u00e4tigt", L"Sin verificar", L"Non v\u00e9rifi\u00e9", L"N\u00e3o verificado", L"\u041d\u0435 \u043f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u043e"},
+    {L"Select Refresh to check your headset.",
+     L"W\u00e4hle Aktualisieren, um dein Headset zu pr\u00fcfen.",
+     L"Selecciona Comprobar para verificar el visor.",
+     L"Cliquez sur Actualiser pour v\u00e9rifier le casque.",
+     L"Selecione Atualizar para verificar o headset.",
+     L"\u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c\u00bb, \u0447\u0442\u043e\u0431\u044b \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0448\u043b\u0435\u043c."},
     {L"Runtime off", L"Laufzeit aus", L"Entorno inactivo", L"Moteur arr\u00eat\u00e9", L"Runtime inativo", L"\u0421\u0440\u0435\u0434\u0430 \u043d\u0435 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u0430"},
     {L"Not configured", L"Nicht eingerichtet", L"Sin configurar", L"Non configur\u00e9", L"N\u00e3o configurado", L"\u041d\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043d\u043e"},
     {L"Check failed", L"Pr\u00fcfung fehlgeschlagen", L"Error al comprobar", L"\u00c9chec du contr\u00f4le", L"Falha na verifica\u00e7\u00e3o", L"\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438"},
@@ -361,6 +384,21 @@ const Row kRows[] = {
     {L"No VR runtime found", L"Keine VR-Laufzeit gefunden", L"No se encontr\u00f3 entorno de RV", L"Aucun moteur RV trouv\u00e9", L"Nenhum runtime de RV encontrado", L"\u0421\u0440\u0435\u0434\u0430 VR \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u0430"},
     {L"Waiting for headset", L"Warte auf Headset", L"Esperando al visor", L"En attente du casque", L"Aguardando headset", L"\u041e\u0436\u0438\u0434\u0430\u043d\u0438\u0435 \u0448\u043b\u0435\u043c\u0430"},
     {L"VR headset detected", L"VR-Headset erkannt", L"Visor de RV detectado", L"Casque RV d\u00e9tect\u00e9", L"Headset RV detectado", L"VR-\u0448\u043b\u0435\u043c \u043e\u0431\u043d\u0430\u0440\u0443\u0436\u0435\u043d"},
+    {L"Runtime unverified", L"Laufzeit nicht best\u00e4tigt", L"Entorno sin verificar", L"Moteur non v\u00e9rifi\u00e9", L"Runtime n\u00e3o verificado", L"\u0421\u0440\u0435\u0434\u0430 \u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0430"},
+    {L"Headset status unknown", L"Headset-Status unbekannt", L"Estado del visor desconocido", L"\u00c9tat du casque inconnu", L"Estado do headset desconhecido", L"\u0421\u043e\u0441\u0442\u043e\u044f\u043d\u0438\u0435 \u0448\u043b\u0435\u043c\u0430 \u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e"},
+    {L"Wine/Proton OpenXR bridge", L"OpenXR-Br\u00fccke f\u00fcr Wine/Proton", L"Puente OpenXR de Wine/Proton", L"Passerelle OpenXR de Wine/Proton", L"Ponte OpenXR do Wine/Proton", L"\u041c\u043e\u0441\u0442 OpenXR \u0434\u043b\u044f Wine/Proton"},
+    {L"%s is running on the host. This Wine/Proton session could not verify OpenXR access.",
+     L"%s l\u00e4uft auf dem Host. Diese Wine/Proton-Sitzung konnte den OpenXR-Zugriff nicht best\u00e4tigen.",
+     L"%s est\u00e1 activo en el sistema anfitri\u00f3n. Esta sesi\u00f3n de Wine/Proton no pudo comprobar el acceso a OpenXR.",
+     L"%s est actif sur le syst\u00e8me h\u00f4te. Cette session Wine/Proton n'a pas pu v\u00e9rifier l'acc\u00e8s \u00e0 OpenXR.",
+     L"%s est\u00e1 em execu\u00e7\u00e3o no sistema anfitri\u00e3o. Esta sess\u00e3o do Wine/Proton n\u00e3o conseguiu verificar o acesso ao OpenXR.",
+     L"%s \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u0439 \u0441\u0438\u0441\u0442\u0435\u043c\u0435. \u0412 \u044d\u0442\u043e\u0439 \u0441\u0435\u0441\u0441\u0438\u0438 Wine/Proton \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0434\u043e\u0441\u0442\u0443\u043f \u043a OpenXR."},
+    {L"The Wine/Proton OpenXR bridge is configured. Access to its Linux runtime could not be verified.",
+     L"Die OpenXR-Br\u00fccke f\u00fcr Wine/Proton ist eingerichtet. Der Zugriff auf ihre Linux-Laufzeit konnte nicht best\u00e4tigt werden.",
+     L"El puente OpenXR de Wine/Proton est\u00e1 configurado. No se pudo comprobar el acceso a su entorno de Linux.",
+     L"La passerelle OpenXR de Wine/Proton est configur\u00e9e. L'acc\u00e8s \u00e0 son moteur Linux n'a pas pu \u00eatre v\u00e9rifi\u00e9.",
+     L"A ponte OpenXR do Wine/Proton est\u00e1 configurada. N\u00e3o foi poss\u00edvel verificar o acesso ao runtime Linux.",
+     L"\u041c\u043e\u0441\u0442 OpenXR \u0434\u043b\u044f Wine/Proton \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043d. \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0434\u043e\u0441\u0442\u0443\u043f \u043a \u0435\u0433\u043e \u0441\u0440\u0435\u0434\u0435 \u0432\u044b\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u044f \u0432 Linux."},
     {L"Connected and ready for VR launch.",
      L"Verbunden und bereit f\u00fcr den VR-Start.",
      L"Conectado y listo para iniciar en RV.",
@@ -554,6 +592,8 @@ std::wstring trLine(const std::string& utf8) {
     std::string version;
     if (takeMarked(utf8, "ED-UP ", " is available.", &version))
         return fillVersion(tr(L"ED-UP %s is available."), widenUtf8(version));
+    if (takeMarked(utf8, "Earlier update expired. Press Download for ED-UP ", ".", &version))
+        return fillVersion(tr(L"Earlier update expired. Press Download for ED-UP %s."), widenUtf8(version));
     if (takeMarked(utf8, "ED-UP ", " package available for repair and updates.", &version))
         return fillVersion(tr(L"ED-UP %s package available for repair and updates."), widenUtf8(version));
     if (takeMarked(utf8, "ED-UP ", " is ready to install.", &version))
