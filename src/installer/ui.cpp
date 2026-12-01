@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include "logbundle.h"
+
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
@@ -1243,8 +1245,11 @@ LRESULT CALLBACK comboFieldProc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UIN
 }  // namespace
 
 void styleCombo(HWND combo, UINT dpi, bool inCard) {
-    if (!combo) return;
-    SetWindowSubclass(combo, comboFieldProc, 0, (static_cast<DWORD_PTR>(dpi) << 1) | (inCard ? 1 : 0));
+    if (!combo || !runningUnderWine()) return;
+    const bool styled = hasStyledComboField(combo);
+    if (!SetWindowSubclass(combo, comboFieldProc, 0, (static_cast<DWORD_PTR>(dpi) << 1) | (inCard ? 1 : 0)))
+        return;
+    if (!styled) SetWindowTheme(combo, L"", L"");
     COMBOBOXINFO info{};
     info.cbSize = sizeof(info);
     if (GetComboBoxInfo(combo, &info) && info.hwndList) {
@@ -1261,9 +1266,9 @@ HWND makeCombo(HWND parent, int id, UINT dpi, bool inCard) {
         WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
         0, 0, 10, 10, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
     if (combo) {
-        SetWindowTheme(combo, L"", L"");
         SendMessageW(combo, WM_SETFONT, reinterpret_cast<WPARAM>(fonts().body), TRUE);
         styleCombo(combo, dpi, inCard);
+        refreshComboTheme(combo);
     }
     return combo;
 }
@@ -1271,6 +1276,13 @@ HWND makeCombo(HWND parent, int id, UINT dpi, bool inCard) {
 bool hasStyledComboField(HWND combo) {
     DWORD_PTR style = 0;
     return combo && GetWindowSubclass(combo, comboFieldProc, 0, &style);
+}
+
+void refreshComboTheme(HWND combo) {
+    if (!combo) return;
+    const bool styled = hasStyledComboField(combo);
+    if (!styled) SetWindowTheme(combo, theme().dark ? L"DarkMode_CFD" : nullptr, nullptr);
+    InvalidateRect(combo, nullptr, styled ? FALSE : TRUE);
 }
 
 void drawComboItem(const DRAWITEMSTRUCT* item, UINT dpi) {
@@ -1285,7 +1297,7 @@ void drawComboItem(const DRAWITEMSTRUCT* item, UINT dpi) {
     rc.left += dp(10, dpi);
     rc.right -= dp(6, dpi);
     drawText(item->hDC, comboItemText(item->hwndItem, item->itemID), rc, fonts().body, t.text,
-             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 int textHeightPx(HFONT font) {

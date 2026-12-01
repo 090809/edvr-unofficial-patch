@@ -1841,7 +1841,7 @@ void createControls(HWND window) {
     {
         LauncherState state;
         state.load(joinPath(launcherRootsFor(g.args).launcherDir(), L"launcher.ini"), nullptr);
-        applyLauncherTheme(state.theme());
+        if (!state.theme().empty()) applyLauncherTheme(state.theme());
         applyLauncherLanguage(state.language());
     }
 #endif

@@ -8979,32 +8979,34 @@ void testControlRepaint() {
         }
 
         HWND combo = ui::makeCombo(parent, 103, 96, true);
-        check(combo != nullptr && ui::hasStyledComboField(combo),
-              "makeCombo attaches the styled closed-field subclass");
+        check(combo != nullptr, "creates an owner-drawn dropdown");
         if (combo) {
+            const bool wine = runningUnderWine();
+            check(ui::hasStyledComboField(combo) == wine,
+                  "dropdown uses buffered chrome on Wine and native chrome on Windows");
             MoveWindow(combo, 0, 0, 200, 120, FALSE);
             SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Alpha"));
             SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Beta"));
             SendMessageW(combo, CB_SETCURSEL, 0, 0);
-            check(SendMessageW(combo, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1,
-                  "styled combo skips default WM_ERASEBKGND");
-
-            RECT client{};
-            GetClientRect(combo, &client);
-            check(client.right >= 100 && client.bottom >= 16, "styled combo reports a non-empty client box");
-            fillSurface(kSentinel);
-            SendMessageW(combo, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDc), PRF_CLIENT);
-            check(GetPixel(memDc, 0, 0) == t.cardBg && GetPixel(memDc, 5, client.bottom / 2) == t.control,
-                  "WM_PRINTCLIENT paints the closed combo field with card surface and control fill");
-
-            COMBOBOXINFO info{};
-            info.cbSize = sizeof(info);
-            check(GetComboBoxInfo(combo, &info) != FALSE && info.hwndList != nullptr,
-                  "styled combo exposes its popup listbox handle");
-            if (info.hwndList) {
+            if (wine) {
+                check(SendMessageW(combo, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1,
+                      "styled combo skips default WM_ERASEBKGND");
+                RECT client{};
+                GetClientRect(combo, &client);
                 fillSurface(kSentinel);
-                check(SendMessageW(info.hwndList, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1,
-                      "styled combo popup suppresses default WM_ERASEBKGND");
+                SendMessageW(combo, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDc), PRF_CLIENT);
+                check(GetPixel(memDc, 0, 0) == t.cardBg && GetPixel(memDc, 5, client.bottom / 2) == t.control,
+                      "WM_PRINTCLIENT paints the closed combo field with card surface and control fill");
+                COMBOBOXINFO info{};
+                info.cbSize = sizeof(info);
+                check(GetComboBoxInfo(combo, &info) != FALSE && info.hwndList != nullptr,
+                      "styled combo exposes its popup listbox handle");
+                if (info.hwndList) {
+                    fillSurface(kSentinel);
+                    check(SendMessageW(info.hwndList, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1 &&
+                          GetPixel(memDc, 1, 1) == t.cardBg,
+                          "styled combo popup paints the card background during WM_ERASEBKGND");
+                }
             }
 
             DRAWITEMSTRUCT comboItem{};
@@ -9016,8 +9018,8 @@ void testControlRepaint() {
             comboItem.itemState = ODS_COMBOBOXEDIT;
             fillSurface(kSentinel);
             ui::drawComboItem(&comboItem, 96);
-            check(GetPixel(memDc, 1, 1) == kSentinel,
-                  "drawComboItem skips ODS_COMBOBOXEDIT when the buffered field subclass owns painting");
+            check(GetPixel(memDc, 1, 1) == (wine ? kSentinel : t.cardBg),
+                  "native dropdown paints its selection through WM_DRAWITEM; Wine paints the field as a unit");
 
             comboItem.itemState = 0;
             fillSurface(kSentinel);
@@ -9033,11 +9035,13 @@ void testControlRepaint() {
                   "drawComboItem paints selected popup rows with the hover background");
 
             ui::styleCombo(combo, 144, false);
-            check(ui::hasStyledComboField(combo), "styleCombo preserves the field subclass across DPI changes");
-            fillSurface(kSentinel);
-            SendMessageW(combo, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDc), PRF_CLIENT);
-            check(GetPixel(memDc, 0, 0) == t.windowBg,
-                  "styleCombo updates the closed field outer surface when moved off a card");
+            check(ui::hasStyledComboField(combo) == wine, "a DPI change preserves the dropdown's paint path");
+            if (wine) {
+                fillSurface(kSentinel);
+                SendMessageW(combo, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDc), PRF_CLIENT);
+                check(GetPixel(memDc, 0, 0) == t.windowBg,
+                      "styleCombo updates the closed field outer surface when moved off a card");
+            }
         }
     }
 

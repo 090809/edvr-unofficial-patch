@@ -100,9 +100,10 @@ void drawSlimScrollbar(HDC dc, const RECT& pane, int contentPx, int pagePx, int 
 // centring means sizing the control to the text and centring the control.
 int textHeightPx(HFONT font);
 
-// Native dropdown behavior with the launcher palette for the field and popup.
+// Native dropdown behavior. Wine uses custom field and popup painting.
 HWND makeCombo(HWND parent, int id, UINT dpi, bool inCard);
 void styleCombo(HWND combo, UINT dpi, bool inCard);
+void refreshComboTheme(HWND combo);
 bool hasStyledComboField(HWND combo);
 void drawComboItem(const DRAWITEMSTRUCT* item, UINT dpi);
 

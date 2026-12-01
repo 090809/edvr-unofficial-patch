@@ -1287,6 +1287,7 @@ LRESULT CALLBACK listProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
             if (ui::hasStyledComboField(reinterpret_cast<HWND>(lparam)))
                 return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
             if (message == WM_CTLCOLORSTATIC) break;
+            if (message == WM_CTLCOLORLISTBOX && (!list || !ui::hasStyledComboField(list->choice))) break;
             const ui::Theme& t = ui::theme();
             const int slot = message == WM_CTLCOLORLISTBOX ? 1 : 0;
             const COLORREF fill = slot ? t.cardBg : t.control;
@@ -1409,7 +1410,7 @@ void settingsListRefreshTheme(HWND hwnd) {
     List* list = listOf(hwnd);
     if (!list) return;
     const wchar_t* cfd = ui::theme().dark ? L"DarkMode_CFD" : nullptr;
-    if (list->choice) InvalidateRect(list->choice, nullptr, FALSE);
+    ui::refreshComboTheme(list->choice);
     if (list->edit) {
         SetWindowTheme(list->edit, cfd, nullptr);
         InvalidateRect(list->edit, nullptr, TRUE);

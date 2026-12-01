@@ -1044,6 +1044,8 @@ void applyNativeControlThemes() {
     const bool dark = ui::theme().dark;
     const wchar_t* cfd = dark ? L"DarkMode_CFD" : nullptr;
     const wchar_t* exp = dark ? L"DarkMode_Explorer" : nullptr;
+    for (HWND combo : {g.combo, g.scopeCombo, g.languageCombo, lg.vrMode})
+        ui::refreshComboTheme(combo);
     if (g.search) SetWindowTheme(g.search, cfd, nullptr);
     if (g.report) SetWindowTheme(g.report, exp, nullptr);
     if (g.settingsList) {
