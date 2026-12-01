@@ -125,6 +125,7 @@ void flatRuntimeCreateBuffer(ID3D11Buffer*, const void* initialData);
 void flatRuntimeClearBindings();
 void flatRuntimeReplayQueryBegin(ID3D11DeviceContext*, ID3D11Asynchronous*);
 void flatRuntimeReplayQueryEnd(ID3D11DeviceContext*, ID3D11Asynchronous*);
+void flatRuntimeLogReplayQueryStats(const char* tag, uint64_t frames, bool deltaOnly);
 // Observe both ends while flat is in scope so a live switch preserves a
 // bracket on the owner context.
 template<class IsForeign, class Observe>
