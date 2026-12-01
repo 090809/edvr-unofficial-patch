@@ -218,7 +218,12 @@ void pollTimingRing(ID3D11DeviceContext* ctx) {
     }
 }
 
-int acquireQuerySlot(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+// Sample 1-in-16 frames keyed on eye == 0 so stereo eyes, VR world-route slot 2,
+// and single-eye flat frames each stay aligned to whole frames.
+uint32_t g_timingFrameSeq = 0;
+int acquireQuerySlot(ID3D11Device* dev, ID3D11DeviceContext* ctx, int eye) {
+    if (eye == 0) ++g_timingFrameSeq;
+    if (((g_timingFrameSeq - 1u) & 15u) != 0u) return -1;
     if (!ctx || !dev) return -1;
     if (!gpuTimingAccepts(ctx) && !gpuTimingBind(dev, ctx)) return -1;
     for (int i = 0; i < kQueryRing; ++i) {
@@ -744,7 +749,7 @@ bool dlaaEvaluate(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* colour,
     ep.InFrameTimeDeltaInMsec = frameMs;
     ID3D11Device* dev = nullptr;
     ctx->GetDevice(&dev);
-    const int qs = dev ? acquireQuerySlot(dev, ctx) : -1;
+    const int qs = dev ? acquireQuerySlot(dev, ctx, eye) : -1;
     if (dev) dev->Release();
     if (qs >= 0) g_qring[qs].eye = eye;
     HdrCrumbSpan evaluate(hdr, "backend-evaluate", "ngx in=%ux%u out=%ux%u reset=%u", w, h, outW, outH, reset ? 1u : 0u);
