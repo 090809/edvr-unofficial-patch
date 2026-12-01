@@ -95,7 +95,8 @@ struct SessionEnv {
     // Test seams. Empty means the real one.
     std::function<std::unique_ptr<HttpClient>()> makeHttp;
     FileMover move;
-    std::function<bool(const std::wstring& exe)> startNewLauncher;
+    // Starts the replacement on a worker while the window keeps the instance.
+    std::function<bool(const std::wstring& exe, const std::atomic<bool>& cancel)> startNewLauncher;
 
     // The window's side. `post` runs a job on the window's thread.
     std::function<void(std::function<void()>)> post;

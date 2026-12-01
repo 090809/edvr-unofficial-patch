@@ -289,14 +289,19 @@ void LauncherSession::finishSelfUpdate() {
         updateFailed("could not update the launcher: " + error);
         return;
     }
-    const bool started = env_.startNewLauncher && env_.startNewLauncher(env_.selfExe);
-    if (!started) {
-        updating_ = false;
-        updateLine_ = "The launcher was updated. Close this window and start ED-UP again to carry on.";
-        changed();
-        return;
-    }
-    if (env_.closeWindow) env_.closeWindow();
+    spawn([this]() {
+        const bool started = !cancel_ && env_.startNewLauncher && env_.startNewLauncher(env_.selfExe, cancel_);
+        post([this, started]() {
+            if (cancel_) return;
+            if (!started) {
+                updating_ = false;
+                updateLine_ = "The launcher was updated. Close this window and start ED-UP again to carry on.";
+                changed();
+                return;
+            }
+            if (env_.closeWindow) env_.closeWindow();
+        });
+    });
 }
 
 LauncherSession::LauncherSession(SessionEnv env) : env_(std::move(env)) {
