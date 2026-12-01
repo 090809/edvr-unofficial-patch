@@ -13,6 +13,7 @@
 #include "launcher_state.h"
 #include "probe.h"
 #include "update_util.h"
+#include "../common/iniedit.h"
 
 namespace edvr::installer {
 namespace {
@@ -26,6 +27,12 @@ std::string sentence(std::string text) {
 }
 
 std::wstring launcherIniPath(const LauncherRoots& roots) { return joinPath(roots.launcherDir(), L"launcher.ini"); }
+
+std::wstring pendingManagedUpdatePath(const LauncherRoots& roots) {
+    return joinPath(roots.launcherDir(), L"pending-linux-update");
+}
+
+constexpr size_t kManagedUpdateRequestSize = 3 * 64 + 2;
 
 std::wstring frontierLoginPath(const LauncherRoots& roots) { return joinPath(roots.launcherDir(), kFrontierLoginFile); }
 
@@ -54,6 +61,7 @@ UpdaterSettings LauncherSession::updaterSettings() const {
     s.cacheDir = env_.roots.cacheDir();
     s.channel = channel_;
     s.keys = env_.keys;
+    s.managedLinuxLauncher = env_.managedLinuxLauncher && env_.roots.canonical;
     if (!env_.apiBase.empty()) s.apiBase = env_.apiBase;
     return s;
 }
@@ -113,7 +121,10 @@ void LauncherSession::payloadLoaded(const PayloadLoad& load, unsigned long long 
             edhmWarning_.clear();
         }
     }
-    if (notify) changed();
+    if (notify) {
+        changed();
+        resumeManagedUpdate();
+    }
 }
 
 void LauncherSession::beginCheck() {
@@ -127,12 +138,20 @@ void LauncherSession::beginCheck() {
         if (!self.empty()) settings.launcherSha256 = sha256File(self);
         Updater updater(*http, settings);
         const UpdateCheck result = updater.check();
-        post([this, result]() { checkDone(result); });
+        post([this, result, launcherSha = settings.launcherSha256, channel = settings.channel]() {
+            checkDone(result, launcherSha, channel);
+        });
     });
 }
 
-void LauncherSession::checkDone(const UpdateCheck& result) {
+void LauncherSession::checkDone(const UpdateCheck& result, const std::string& launcherSha, const std::string& channel) {
     if (updating_) return;  // an update is under way against the check that offered it
+    if (channel != channel_) {
+        beginCheck();
+        return;
+    }
+    launcherSha_ = launcherSha;
+    checkChannel_ = channel;
     check_ = result;
     switch (result.outcome) {
         case UpdateOutcome::Available:
@@ -169,11 +188,74 @@ void LauncherSession::checkDone(const UpdateCheck& result) {
         }
     }
     // Started by a self-update: the user already pressed Download, so carry on.
-    if (env_.updatedFlag && !autoResumed_ && checkState_ == CheckState::Available) {
+    if (env_.managedLinuxLauncher) {
+        resumeManagedUpdate();
+    } else if (env_.updatedFlag && !autoResumed_ && checkState_ == CheckState::Available) {
         autoResumed_ = true;
         beginUpdate();
     }
 }
+
+std::string LauncherSession::managedUpdateScope() const {
+    if (!env_.managedLinuxLauncher || !env_.selectedGameDir) return {};
+    const std::wstring game = env_.selectedGameDir();
+    if (game.empty()) return {};
+    const std::string scope = channel_ + "\n" + narrowUtf8(game);
+    return sha256Bytes(scope.data(), scope.size());
+}
+
+std::string LauncherSession::pendingManagedManifest() const {
+    const std::string scope = managedUpdateScope();
+    if (scope.empty() || launcherSha_.empty()) return {};
+    // The file lives in the selected prefix. Its two hashes bind the update to
+    // the executable that actually started and the channel/game the user chose.
+    const std::string suffix = "\n" + launcherSha_ + "\n" + scope;
+    std::string request;
+    if (!readFileBytes(pendingManagedUpdatePath(env_.roots), &request, kManagedUpdateRequestSize, nullptr) ||
+        request.size() != 64 + suffix.size() || request.compare(64, suffix.size(), suffix) != 0 ||
+        request.find_first_not_of("0123456789abcdef") != 64) return {};
+    return request.substr(0, 64);
+}
+
+void LauncherSession::resumeManagedUpdate() {
+    if (updating_ || applying_ || managedConfirmation_ || payloadState_ == PayloadState::Loading) return;
+    const std::string pending = pendingManagedManifest();
+    if (pending.empty()) return;
+    const std::wstring cached = joinPath(joinPath(env_.roots.launcherDir(), L"manifests"), widenUtf8(pending) + L".json");
+    const bool optInMissing =
+        edhm2dMigoto_ && payload_.hasOptInEdhmAsset && payloadInfo().find("edhm_2dmigoto") == nullptr;
+    if (payload_.ok && payload_.kind == PayloadKind::Manifest && samePath(payload_.manifestPath, cached) && !optInMissing) {
+        // The payload may have been cached before the restart. Use the normal
+        // plan and confirmation even when the release check is offline.
+        confirmSwitchedPayload(pending);
+    } else if (checkState_ == CheckState::Available && checkChannel_ == channel_) {
+        if (check_.manifestSha256 == pending && !check_.launcherNeedsUpdate) {
+            beginUpdate();
+        } else {
+            const std::string line = "Earlier update expired. Press Download for ED-UP " + check_.manifest.version + ".";
+            if (updateLine_ != line) {
+                updateLine_ = line;
+                changed();
+            }
+        }
+    }
+}
+
+void LauncherSession::confirmSwitchedPayload(const std::string& pending) {
+    if (!env_.payloadSwitched) return;
+    managedConfirmation_ = !pending.empty();
+    const bool handled = env_.payloadSwitched();
+    managedConfirmation_ = false;
+    if (handled) finishManagedUpdate(pending);
+}
+
+void LauncherSession::finishManagedUpdate(const std::string& pending) {
+    if (!pending.empty() && !cancel_ && pendingManagedManifest() == pending) {
+        DeleteFileW(pendingManagedUpdatePath(env_.roots).c_str());
+    }
+}
+
+void LauncherSession::selectedGameChanged() { resumeManagedUpdate(); }
 
 void LauncherSession::setIncludeReleaseCandidates(bool include) {
     channel_ = include ? "rc" : "stable";
@@ -190,17 +272,20 @@ void LauncherSession::setIncludeReleaseCandidates(bool include) {
 
 void LauncherSession::updateFailed(const std::string& why) {
     updating_ = false;
+    if (checkChannel_ != channel_) {
+        beginCheck();
+        return;
+    }
     updateLine_ = sentence(why);
     changed();
 }
 
 void LauncherSession::beginUpdate() {
-    if (checkState_ != CheckState::Available || updating_ || applying_) return;
+    if (checkState_ != CheckState::Available || updating_ || applying_ || managedConfirmation_) return;
     const UpdateCheck check = check_;
-    const bool canonical = env_.roots.canonical;
-    // After a restart for a self-update the launcher is already what the manifest names, or the
-    // update would loop: carry on with the payload either way.
-    const bool selfUpdate = check.launcherNeedsUpdate && canonical && !env_.updatedFlag;
+    // The check compares the running executable's digest to the signed release.
+    const bool selfUpdate = check.launcherNeedsUpdate && env_.roots.canonical &&
+                            (env_.managedLinuxLauncher || !env_.updatedFlag);
     updating_ = true;
     updateLine_ = selfUpdate ? "Updating the launcher..." : "Starting the update...";
     changed();
@@ -208,8 +293,10 @@ void LauncherSession::beginUpdate() {
     const UpdaterSettings settings = updaterSettings();
     const LauncherRoots roots = env_.roots;
     const std::wstring self = env_.selfExe;
-    const unsigned long long gen = ++payloadGen_;
-    spawn([this, check, settings, roots, selfUpdate, self, gen]() mutable {
+    const std::string updateScope = managedUpdateScope();
+    const std::string pending = pendingManagedManifest();
+    const bool managedResume = !pending.empty() && check.manifestSha256 == pending && !selfUpdate;
+    spawn([this, check, settings, roots, selfUpdate, self, updateScope, pending, managedResume]() mutable {
         std::unique_ptr<HttpClient> http = makeHttp();
         std::string error;
         // Progress is posted when the whole percent changes, not on every chunk.
@@ -230,23 +317,48 @@ void LauncherSession::beginUpdate() {
                 post([this, error]() { updateFailed("could not update the launcher: " + error); });
                 return;
             }
-            post([this]() { finishSelfUpdate(); });
+            post([this, updateScope]() {
+                if (cancel_) return;
+                if (checkChannel_ != channel_ || updateScope != managedUpdateScope()) {
+                    DeleteFileW(newLauncherPath(env_.selfExe).c_str());
+                    updating_ = false;
+                    beginCheck();
+                    return;
+                }
+                if (env_.managedLinuxLauncher) finishManagedSelfUpdate(updateScope);
+                else finishSelfUpdate();
+            });
             return;
         }
         Updater updater(*http, settings);
         std::set<std::string> verified;
         std::string optInWarning;
-        if (!updater.downloadUpdate(check, &cancel_, progress, &error, &verified, &optInWarning) ||
-            !updater.commitManifest(check, &error, &verified)) {
+        if (!updater.downloadUpdate(check, &cancel_, progress, &error, &verified, &optInWarning)) {
             post([this, error]() { updateFailed("the update did not finish: " + error); });
             return;
         }
-        // The payload the window installs from is now the adopted manifest, not a --payload folder.
-        const PayloadLoad load = loadLauncherPayload(roots, std::wstring(), settings.keys);
-        post([this, load, optInWarning, gen]() {
+        // Adopt on the window's thread, where a channel change cannot cross the
+        // decision to publish both the stored and the in-memory payload.
+        post([this, check, settings, roots, verified = std::move(verified), optInWarning,
+              updateScope, pending, managedResume]() {
+            if (cancel_) return;
             updating_ = false;
+            if (settings.channel != channel_) {
+                beginCheck();
+                return;
+            }
+            OfflineClient offline;
+            Updater adopter(offline, settings);
+            std::string error;
+            if (!adopter.commitManifest(check, &error, &verified)) {
+                updateFailed("the update did not finish: " + error);
+                return;
+            }
+            // The window installs from the adopted manifest after an update.
             const std::wstring prevManifestPath = payload_.manifestPath;
-            payloadLoaded(load, gen, false);
+            const PayloadLoad load = loadLauncherPayload(roots, std::wstring(), settings.keys);
+            // Only an adopted update supersedes the pending startup load.
+            payloadLoaded(load, ++payloadGen_, false);
             if (!load.ok) {
                 updateLine_ = sentence("the update was downloaded but could not be switched to: " + load.note);
                 changed();
@@ -276,7 +388,12 @@ void LauncherSession::beginUpdate() {
             const bool sameManifestFailedOptIn =
                 !prevManifestPath.empty() && samePath(prevManifestPath, load.manifestPath) &&
                 (!optInWarning.empty() || optInMissing);
-            if (!sameManifestFailedOptIn && env_.payloadSwitched) env_.payloadSwitched();
+            if (sameManifestFailedOptIn || (!updateScope.empty() && updateScope != managedUpdateScope())) return;
+            if (managedResume) {
+                resumeManagedUpdate();
+            } else {
+                confirmSwitchedPayload(pending);
+            }
         });
     });
 }
@@ -302,6 +419,45 @@ void LauncherSession::finishSelfUpdate() {
             if (env_.closeWindow) env_.closeWindow();
         });
     });
+}
+
+void LauncherSession::finishManagedSelfUpdate(const std::string& updateScope) {
+    std::string error;
+    const std::wstring pendingPath = pendingManagedUpdatePath(env_.roots);
+    std::string earlierRequest;
+    bool hadEarlierRequest = false;
+    if (!updateScope.empty()) {
+        hadEarlierRequest = fileExists(pendingPath);
+        if (hadEarlierRequest && !readFileBytes(pendingPath, &earlierRequest, kManagedUpdateRequestSize, &error)) {
+            DeleteFileW(newLauncherPath(env_.selfExe).c_str());
+            updateFailed("could not read the earlier pending patch update: " + error);
+            return;
+        }
+        const std::string request = check_.manifestSha256 + "\n" + check_.manifest.launcher.sha256 + "\n" + updateScope;
+        std::wstring writeError;
+        if (!edvr::writeFileAtomic(pendingPath, request, &writeError)) {
+            DeleteFileW(newLauncherPath(env_.selfExe).c_str());
+            updateFailed("could not save the pending patch update: " + narrowUtf8(writeError));
+            return;
+        }
+    }
+    const FileMover move = env_.move ? env_.move : FileMover(moveReplacing);
+    if (!swapInNewLauncher(env_.selfExe, move, &error)) {
+        if (!updateScope.empty()) {
+            if (hadEarlierRequest) {
+                std::wstring restoreError;
+                if (!edvr::writeFileAtomic(pendingPath, earlierRequest, &restoreError)) {
+                    error += "; the earlier pending patch update could not be restored: " + narrowUtf8(restoreError);
+                }
+            } else {
+                DeleteFileW(pendingPath.c_str());
+            }
+        }
+        DeleteFileW(newLauncherPath(env_.selfExe).c_str());
+        updateFailed("could not update the launcher: " + error);
+        return;
+    }
+    if (env_.closeWindow) env_.closeWindow();
 }
 
 LauncherSession::LauncherSession(SessionEnv env) : env_(std::move(env)) {
@@ -545,6 +701,7 @@ void LauncherSession::startRouteAndWatch(const std::wstring& source, const std::
         changed();
         return;
     }
+    const bool sharedSteamPrefix = route.kind == RouteKind::Steam && ops.underWine && !ops.wrappedCarriesMode;
     const bool routeCarriesMode = route.carriesMode || ops.wrappedCarriesMode;
     // If an existing VR player already has mode 3..6 in Settings.xml and vr_3d_mode is still
     // NotSet, seed and persist that choice so it survives between sessions; NotSet stays
@@ -574,9 +731,14 @@ void LauncherSession::startRouteAndWatch(const std::wstring& source, const std::
     rememberPlay(gameDir, modeApplied ? (vr ? "vr" : "flat") : nullptr);
     playing_ = true;
     gameStarted_ = false;
-    playLine_ = skipUnsetVr ? (startLine + " Starting in Elite's current 3D mode.") : startLine;
+    // Opening the address only submits a request to the host. Observe the game
+    // before treating the launch as successful or honoring Close after start.
+    if (sharedSteamPrefix)
+        playLine_ = "Steam launch requested. If Proton is waiting, close ED-UP to release the prefix.";
+    else
+        playLine_ = skipUnsetVr ? (startLine + " Starting in Elite's current 3D mode.") : startLine;
     changed();
-    spawn([this, names, timing]() {
+    spawn([this, names, timing, sharedSteamPrefix]() {
         const WatchOutcome outcome = watchLaunch(names, timing, &cancel_, [this](WatchEvent e) {
             post([this, e]() {
                 if (e == WatchEvent::WaitingForGame) {
@@ -590,7 +752,7 @@ void LauncherSession::startRouteAndWatch(const std::wstring& source, const std::
                 changed();
             });
         });
-        post([this, outcome]() {
+        post([this, outcome, sharedSteamPrefix]() {
             playing_ = false;
             switch (outcome.kind) {
                 case WatchOutcome::Kind::GameRan:
@@ -602,7 +764,9 @@ void LauncherSession::startRouteAndWatch(const std::wstring& source, const std::
                     playLine_ = "EDLaunch closed before the game started, so there is nothing more to wait for.";
                     break;
                 case WatchOutcome::Kind::NeverStarted:
-                    playLine_ = "Neither EDLaunch nor Elite started. If you start it from Steam or Epic, check that launcher is running.";
+                    playLine_ = sharedSteamPrefix
+                        ? "Steam did not start Elite. Close ED-UP if Proton is waiting, then check Steam on the host."
+                        : "Neither EDLaunch nor Elite started. If you start it from Steam or Epic, check that launcher is running.";
                     break;
                 case WatchOutcome::Kind::CouldNotWatch:
                     playLine_ = "Windows would not list the running programs, so the launcher cannot tell when Elite ends.";
@@ -769,10 +933,15 @@ void LauncherSession::beginElevatedApply(const PlanFile& plan, const ElevatedRun
     changed();
     const std::wstring exe = env_.selfExe;
     const std::wstring dir = env_.roots.launcherDir();
-    spawn([this, plan, runner, done, exe, dir]() {
+    const std::string pending = managedConfirmation_ ? pendingManagedManifest() : std::string();
+    spawn([this, plan, runner, done, exe, dir, pending]() {
         const ElevatedResult result = applyElevated(exe, dir, plan, runner);
-        post([this, result, done]() {
+        post([this, result, done, pending]() {
             applying_ = false;
+            if (result.outcome.status == ApplyOutcome::Status::Done ||
+                result.outcome.status == ApplyOutcome::Status::NothingToDo) {
+                finishManagedUpdate(pending);
+            }
             changed();
             if (done) done(result);
         });

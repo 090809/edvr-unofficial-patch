@@ -55,6 +55,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,6 +77,7 @@
 #include "../../src/installer/frontier_login.h"
 #include "../../src/installer/launch_route.h"
 #include "../../src/installer/launcher_core.h"
+#include "../../src/installer/launcher_l10n.h"
 #include "../../src/installer/launcher_login_dialog.h"
 #include "../../src/installer/launcher_main.h"
 #include "../../src/installer/launcher_plan.h"
@@ -1474,6 +1477,19 @@ void testUpdater() {
         equal.launcherVersion = "0.4.0";
         Updater upEqual(http, equal);
         check(upEqual.check().launcherNeedsUpdate, "an equal version with a different digest is a launcher update");
+
+        check(adopt(&upSame, upSame.check(), &err), "the release payload is already cached: " + err);
+        UpdaterSettings olderCopy = same;
+        olderCopy.launcherSha256 = std::string(64, '1');
+        check(Updater(http, olderCopy).check().outcome == UpdateOutcome::UpToDate,
+              "a native launcher with a different digest does not reoffer the adopted release");
+        olderCopy.managedLinuxLauncher = true;
+        Updater upOlderCopy(http, olderCopy);
+        const UpdateCheck launcherOnly = upOlderCopy.check();
+        check(launcherOnly.outcome == UpdateOutcome::Available && launcherOnly.launcherNeedsUpdate,
+              "an older launcher is offered its replacement when the signed release is already cached");
+        check(upSame.check().outcome == UpdateOutcome::UpToDate,
+              "the matching launcher and cached payload are up to date");
     }
     // Commit needs the files; retention keeps three; offline load works; the payload follows.
     {
@@ -3086,7 +3102,8 @@ void testRoute() {
     writeAll(P(frontier, L"EDLaunch\\EDLaunch.exe"), "x");
 
     const LaunchRoute steam = routeFor(L"Steam", products, true);
-    check(steam.kind == RouteKind::Steam && steam.uri == L"steam://rungameid/359320" && !steam.carriesMode, "Steam: the address is steam://rungameid/359320, and it carries no mode");
+    check(steam.kind == RouteKind::Steam && steam.uri == L"steam://rungameid/359320" && !steam.carriesMode,
+          "Steam keeps the native Windows address and still prepares Settings.xml");
     const LaunchRoute epic = routeFor(L"Epic", products, false);
     check(epic.kind == RouteKind::Epic &&
               epic.uri == L"com.epicgames.launcher://apps/3db17abfd650423f993291624b1b2ac1%3A9b8ee44da2e84b139c7444ab002cbc35%3A9c203b6ed35846e8a4a9ff1e314f6593?action=launch&silent=true" &&
@@ -3251,15 +3268,17 @@ void testRoute() {
     Recorder wine;
     RouteOps wineOps = wine.ops();
     wineOps.underWine = true;
-    check(startRoute(steam, wineOps, false, &err) && wine.uris == std::vector<std::wstring>{L"steam://run/359320"} && wine.spawns.empty(),
-          "Steam under Wine opens the native client's run address, bypassing Proton's restart interception: " + err);
+    check(startRoute(steam, wineOps, false, &err) && wine.uris == std::vector<std::wstring>{L"steam://launch/359320/VR"} &&
+              wine.spawns.empty(),
+          "Play VR asks native Steam for Elite's VR launch option under Wine");
     const LaunchRoute steamFlat = routeFor(L"Steam", products, false);
-    check(startRoute(steamFlat, wineOps, false, &err) && wine.uris == std::vector<std::wstring>{L"steam://run/359320", L"steam://run/359320"} &&
-              !steam.carriesMode && !steamFlat.carriesMode && wine.spawns.empty(),
-          "Steam under Wine leaves both VR and flat choices to the store");
-    check(startRoute(epic, wineOps, false, &err) && wine.uris.size() == 3 && wine.uris.back() == epic.uri && wine.spawns.empty(),
+    wine.uris.clear();
+    check(startRoute(steamFlat, wineOps, false, &err) && wine.uris == std::vector<std::wstring>{L"steam://launch/359320/option1"} &&
+              wine.spawns.empty(),
+          "Play flat asks native Steam for Elite's desktop launch option under Wine");
+    check(startRoute(epic, wineOps, false, &err) && wine.uris.size() == 2 && wine.uris.back() == epic.uri && wine.spawns.empty(),
           "Epic under Wine keeps its own launch address");
-    check(!startRoute(steam, wineOps, true, &err) && contains(err, "administrator") && wine.uris.size() == 3 && wine.spawns.empty(),
+    check(!startRoute(steam, wineOps, true, &err) && contains(err, "administrator") && wine.uris.size() == 2 && wine.spawns.empty(),
           "an elevated launcher under Wine refuses Steam before opening any address");
     check(startRoute(vr, rec.ops(), false, &err) && rec.spawns.size() == 1 && rec.spawns[0].exe == vr.exe && rec.spawns[0].args == vr.args && rec.spawns[0].dir == vr.workDir && rec.uris.size() == 2,
           "Frontier is started by spawning EDLaunch.exe with its flags, and opens no address");
@@ -3460,7 +3479,7 @@ SessionEnv envFor(Ui* ui, ScriptedHttp* http, const std::wstring& base, bool can
     e.makeHttp = [http]() { return std::unique_ptr<HttpClient>(new Forward(http)); };
     e.post = [ui](std::function<void()> f) { ui->post(std::move(f)); };
     e.changed = [ui]() { ++ui->changed; };
-    e.payloadSwitched = [ui]() { ++ui->switched; };
+    e.payloadSwitched = [ui]() { ++ui->switched; return true; };
     e.closeWindow = [ui]() { ++ui->closed; };
     e.windowAside = [ui](bool aside) { ui->aside.push_back(aside); };
     e.startNewLauncher = [ui](const std::wstring& exe, const std::atomic<bool>&) {
@@ -3473,6 +3492,35 @@ SessionEnv envFor(Ui* ui, ScriptedHttp* http, const std::wstring& base, bool can
 void testSession() {
     section("session");
     const Rel a = loadRel("relA"), b = loadRel("relB"), schema3 = loadRel("relSchema4", false);
+
+    // Wine accepting an address does not establish that Steam handled it.
+    for (bool accepted : {true, false}) {
+        const std::wstring base = fresh(accepted ? "sess-steam-proton-handoff" : "sess-steam-proton-failed");
+        ScriptedHttp http;
+        Ui ui;
+        LauncherSession session(envFor(&ui, &http, base, true, P(base, L"self.exe")));
+        session.setCloseAfterStart(true);
+        std::wstring uri;
+        RouteOps ops;
+        ops.underWine = true;
+        ops.openUri = [&](const std::wstring& requested) {
+            uri = requested;
+            return accepted;
+        };
+        const WatchNames missing{L"ed_up_absent_game.exe", L"ed_up_absent_frontier.exe"};
+        session.beginPlay(L"Steam", P(base, L"Elite"), true, false, ops, missing, WatchTiming{10, 60, 10});
+        check(uri == L"steam://launch/359320/VR" && ui.closed == 0,
+              "Steam receives the VR request while ED-UP is still open");
+        if (accepted) {
+            check(contains(session.playLine(), "Proton is waiting") &&
+                      ui.pump([&]() { return !session.playing(); }, 2000) &&
+                      ui.closed == 0 && !session.gameStarted() && contains(session.playLine(), "Steam did not start Elite"),
+                  "a request accepted by the shell without a game leaves ED-UP open and explains the fallback");
+        } else {
+            check(ui.closed == 0 && !session.playing() && !session.gameStarted(),
+                  "a failed Steam handoff leaves the window open for retry");
+        }
+    }
 
     // A first start with a release out: the payload is none, the check offers A, and nothing downloads until Update.
     {
@@ -3555,6 +3603,119 @@ void testSession() {
         resetPayloadFiles();
     }
 
+    // Change channels before the first check's queued result reaches the window.
+    {
+        const std::wstring base = fresh("sess-channel-in-flight");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(a));
+        http.replies[listUrl()] = ok("[" + releaseJson(b) + "]");
+        serveRelease(&http, a);
+        serveRelease(&http, b);
+        Ui ui;
+        LauncherSession* observed = nullptr;
+        bool stableOfferOnRc = false;
+        SessionEnv env = envFor(&ui, &http, base, false, P(base, L"self.exe"));
+        env.changed = [&]() {
+            stableOfferOnRc |= observed->includeReleaseCandidates() && observed->checkState() == CheckState::Available &&
+                               observed->check().tag == "v1.0.0";
+        };
+        LauncherSession session(env);
+        observed = &session;
+        session.start();
+        session.setIncludeReleaseCandidates(true);
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }, 2000) &&
+                  session.check().tag == "v1.1.0" && !stableOfferOnRc,
+              "a stable check still in flight cannot offer a release on the RC channel");
+        resetPayloadFiles();
+    }
+
+    // Downloaded bytes can be retained without adopting a release from the abandoned channel.
+    {
+        const std::wstring base = fresh("sess-channel-downloaded");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(a));
+        http.replies[listUrl()] = ok("[" + releaseJson(b) + "]");
+        serveRelease(&http, a);
+        serveRelease(&http, b);
+        Ui ui;
+        // Let the release check reach the window while the startup payload result is still queued.
+        std::mutex startupMutex;
+        std::condition_variable startupReady;
+        std::function<void()> startupPayload;
+        bool startupPosted = false;
+        SessionEnv env = envFor(&ui, &http, base, false, P(base, L"self.exe"));
+        const auto makeHttp = env.makeHttp;
+        env.makeHttp = [&]() {
+            std::unique_lock<std::mutex> lock(startupMutex);
+            startupReady.wait_for(lock, std::chrono::seconds(5), [&]() { return startupPosted; });
+            return makeHttp();
+        };
+        env.post = [&](std::function<void()> job) {
+            {
+                std::lock_guard<std::mutex> lock(startupMutex);
+                if (!startupPosted) {
+                    startupPayload = std::move(job);
+                    startupPosted = true;
+                    startupReady.notify_one();
+                    return;
+                }
+            }
+            ui.post(std::move(job));
+        };
+        LauncherSession session(std::move(env));
+        session.start();
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                  session.payloadState() == PayloadState::Loading,
+              "stable can offer a patch while the initial payload scan is pending");
+        session.beginUpdate();
+        const UpdaterSettings settings = settingsFor(base);
+        PayloadCache cache(settings.cacheDir);
+        const ULONGLONG deadline = GetTickCount64() + 5000;
+        while (!cache.hasAll(a.manifest) && GetTickCount64() < deadline) Sleep(5);
+        check(cache.hasAll(a.manifest), "the stable files reached the cache before the window accepted the download");
+        session.setIncludeReleaseCandidates(true);
+        check(ui.pump([&]() { return !session.updating() && session.checkState() == CheckState::Available &&
+                                     session.check().tag == "v1.1.0"; }),
+              "changing channel during Download rechecks the RC channel");
+        LauncherState state;
+        check(state.load(P(settings.launcherDir, L"launcher.ini"), nullptr) && state.channel() == "rc" &&
+                  state.currentManifest().empty() && !session.payload().ok && ui.switched == 0,
+              "the abandoned channel was neither adopted on disk nor offered for Install");
+        {
+            std::lock_guard<std::mutex> lock(startupMutex);
+            if (startupPayload) ui.post(std::move(startupPayload));
+        }
+        check(ui.pump([&]() { return session.payloadState() == PayloadState::None; }, 2000),
+              "abandoning the download still lets the startup scan finish");
+        resetPayloadFiles();
+    }
+
+    // Leaving the selected channel also abandons a downloaded launcher.
+    {
+        const std::wstring base = fresh("sess-self-channel");
+        const std::wstring exe = P(P(base, L"launcher"), L"ed-up-launcher.exe");
+        check(writeAll(exe, "the old launcher"), "prepare a launcher to update");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(b));
+        http.replies[listUrl()] = ok("[" + releaseJson(a) + "]");
+        serveRelease(&http, a);
+        serveRelease(&http, b);
+        Ui ui;
+        LauncherSession session(envFor(&ui, &http, base, true, exe));
+        session.start();
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                  session.check().launcherNeedsUpdate,
+              "stable offers a launcher update");
+        session.beginUpdate();
+        session.setIncludeReleaseCandidates(true);
+        check(ui.pump([&]() { return ui.closed != 0 ||
+                                     (!session.updating() && session.checkState() == CheckState::Available); }) &&
+                  session.check().tag == "v1.0.0" && readAll(exe) == "the old launcher" &&
+                  ui.restarted.empty() && ui.closed == 0,
+              "changing channels during a launcher download keeps the running executable and rechecks");
+        resetPayloadFiles();
+    }
+
     // Self-update: the launcher first, then a restart that carries on without being asked again.
     {
         const std::wstring base = fresh("sess-self");
@@ -3617,13 +3778,270 @@ void testSession() {
         ScriptedHttp http;
         http.replies[latestUrl()] = ok(releaseJson(b), "\"etag-B\"");
         serveRelease(&http, b);
+        http.replies[latestUrl()] = ok(releaseJson(b));
+        auto managed = [&](Ui* ui, ScriptedHttp* server, const wchar_t* game) {
+            SessionEnv env = envFor(ui, server, base, true, exe);
+            env.managedLinuxLauncher = true;
+            env.selectedGameDir = [path = std::wstring(game)]() { return path; };
+            return env;
+        };
+        {
+            Ui ui;
+            std::wstring game = L"C:\\OtherElite";
+            SessionEnv env = managed(&ui, &http, L"C:\\OtherElite");
+            env.selectedGameDir = [&]() { return game; };
+            LauncherSession session(env);
+            session.start();
+            check(ui.pump([&]() { return session.checkState() == CheckState::Available; }),
+                  "a managed launcher offers the signed release");
+            game = L"C:\\Elite";
+            session.selectedGameChanged();
+            session.beginUpdate();
+            check(ui.pump([&]() { return ui.closed == 1; }), "the managed launcher swaps and asks the host to restart");
+        }
+
+        const std::wstring pending = P(settingsFor(base).launcherDir, L"pending-linux-update");
+        {
+            const std::string earlier = readAll(pending);
+            const std::wstring retryBase = fresh("sess-managed-failed-swap");
+            const std::wstring retryDir = settingsFor(retryBase).launcherDir;
+            const std::wstring retryExe = P(retryDir, L"ed-up-launcher.exe");
+            const std::wstring retryPending = P(retryDir, L"pending-linux-update");
+            check(writeAll(retryExe, readAll(exe)) && writeAll(retryPending, earlier),
+                  "the retry starts with the prior executable and pending patch on disk");
+            const Rel next = loadRel("relD");
+            ScriptedHttp newer;
+            serveRelease(&newer, next);
+            newer.replies[latestUrl()] = ok(releaseJson(next));
+            Ui ui;
+            SessionEnv env = envFor(&ui, &newer, retryBase, true, retryExe);
+            env.managedLinuxLauncher = true;
+            env.selectedGameDir = []() { return L"C:\\Elite"; };
+            env.move = [](const std::wstring&, const std::wstring&) { return false; };
+            LauncherSession session(env);
+            session.start();
+            check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                      session.check().launcherNeedsUpdate,
+                  "a newer launcher is available while the earlier patch is still pending");
+            session.beginUpdate();
+            check(ui.pump([&]() { return !session.updating(); }) && ui.closed == 0 &&
+                      readAll(retryPending) == earlier && !earlier.empty(),
+                  "a failed launcher swap leaves the earlier pending patch request in place");
+        }
+        {
+            const Rel c = loadRel("relC");
+            ScriptedHttp newer;
+            serveRelease(&newer, c);
+            newer.replies[latestUrl()] = ok(releaseJson(c));
+            Ui ui;
+            LauncherSession session(managed(&ui, &newer, L"C:\\Elite"));
+            session.start();
+            check(ui.pump([&]() { return session.checkState() == CheckState::Available &&
+                                        session.payloadState() != PayloadState::Loading; }) &&
+                      contains(session.updateLine(), "Press Download") && fileExists(pending) && ui.switched == 0,
+                  "a newer release needs fresh approval when the exact approved payload cannot be resumed");
+        }
+
+        {
+            Ui ui;
+            LauncherSession* active = nullptr;
+            SessionEnv env = managed(&ui, &http, L"C:\\Elite");
+            env.payloadSwitched = [&]() {
+                active->shutdown();
+                ++ui.switched;
+                return true;
+            };
+            LauncherSession session(env);
+            active = &session;
+            session.start();
+            check(ui.pump([&]() { return ui.switched == 1; }) && session.payloadState() == PayloadState::Ready &&
+                      fileExists(pending),
+                  "when the launcher closes during confirmation, the downloaded patch stays pending");
+        }
+
+        ScriptedHttp offline;
+        {
+            Ui ui;
+            bool pendingAtConfirmation = false;
+            bool blocked = true;
+            bool failApply = true;
+            int applies = 0;
+            std::wstring game = L"C:\\OtherElite";
+            SessionEnv env = managed(&ui, &offline, L"C:\\OtherElite");
+            env.selectedGameDir = [&]() { return game; };
+            LauncherSession* active = nullptr;
+            env.payloadSwitched = [&]() {
+                ++ui.switched;
+                pendingAtConfirmation = fileExists(pending);
+                if (blocked) return false;
+                PlanFile plan;
+                plan.action = "install";
+                plan.dir = game;
+                const ApplyOutcome::Status status = failApply ? ApplyOutcome::Status::Failed : ApplyOutcome::Status::Done;
+                active->beginElevatedApply(plan, [status](const std::wstring&, const std::wstring& args) {
+                    int count = 0;
+                    wchar_t** argv = CommandLineToArgvW((L"launcher " + args).c_str(), &count);
+                    const std::wstring planPath = argv && count == 3 ? argv[2] : L"";
+                    if (argv) LocalFree(argv);
+                    PlanPaths paths;
+                    std::string error;
+                    const bool wrote = planPathsFor(planPath, &paths, &error) &&
+                                       writeResultFile(paths.resultPath, {status, {}}, &error);
+                    return ElevatedLaunch{wrote, false, 0, error};
+                }, [&](const ElevatedResult&) { ++applies; });
+                return false;
+            };
+            LauncherSession session(env);
+            active = &session;
+            session.start();
+            check(ui.pump([&]() { return session.checkState() == CheckState::Skipped &&
+                                        session.payloadState() == PayloadState::Ready; }) && ui.switched == 0,
+                  "opening a different game does not resume the managed update");
+            game = L"C:\\Elite";
+            session.selectedGameChanged();
+            check(ui.switched == 1 && fileExists(pending),
+                  "a blocked install keeps the matching game's pending update for another attempt");
+            blocked = false;
+            session.selectedGameChanged();
+            check(ui.pump([&]() { return applies == 1; }) && ui.switched == 2 && pendingAtConfirmation &&
+                      fileExists(pending),
+                  "a failed patch application leaves its pending update available offline");
+            failApply = false;
+            session.selectedGameChanged();
+            check(ui.pump([&]() { return applies == 2; }) && ui.switched == 3 && pendingAtConfirmation &&
+                      !fileExists(pending),
+                  "successfully applying the cached patch clears its pending update");
+        }
+        {
+            Ui ui;
+            LauncherSession session(managed(&ui, &offline, L"C:\\Elite"));
+            session.start();
+            ui.pump([&]() { return session.checkState() == CheckState::Skipped && session.payloadState() == PayloadState::Ready; });
+            check(ui.switched == 0, "the completed pending update is not offered again");
+        }
+        resetPayloadFiles();
+    }
+    // An update started without a game can replace the launcher only if the selection stays empty.
+    for (const bool selectDuringDownload : {true, false}) {
+        const std::wstring base = fresh(selectDuringDownload ? "sess-managed-late-game" : "sess-managed-launcher-only");
+        const std::wstring dir = settingsFor(base).launcherDir;
+        const std::wstring exe = P(dir, L"ed-up-launcher.exe");
+        const std::wstring pending = P(dir, L"pending-linux-update");
+        check(writeAll(exe, "the old launcher"), "prepare a managed launcher with no game selected");
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(b));
+        serveRelease(&http, b);
+        Ui ui;
+        std::wstring game;
+        SessionEnv env = envFor(&ui, &http, base, true, exe);
+        env.managedLinuxLauncher = true;
+        env.selectedGameDir = [&]() { return game; };
+        LauncherSession session(env);
+        session.start();
+        check(ui.pump([&]() { return session.checkState() == CheckState::Available; }) &&
+                  session.check().launcherNeedsUpdate,
+              "a managed launcher can offer an update before it knows the game folder");
+        session.beginUpdate();
+        if (selectDuringDownload) {
+            game = L"C:\\Elite";
+            session.selectedGameChanged();
+            check(ui.pump([&]() { return ui.closed != 0 ||
+                                         (!session.updating() && session.checkState() == CheckState::Available); }) &&
+                      ui.closed == 0 && readAll(exe) == "the old launcher" &&
+                      !fileExists(pending) && !fileExists(newLauncherPath(exe)),
+                  "discovering a game during the download rechecks before replacing the launcher");
+        } else {
+            check(ui.pump([&]() { return ui.closed == 1; }) && !fileExists(pending) &&
+                      readAll(exe) == readAll(P(b.dir, L"ed-up-launcher.exe")),
+                  "with no game selected a launcher-only update can restart without a pending patch");
+        }
+        resetPayloadFiles();
+    }
+    // An adopted core payload can still need the EDHM download after self-update.
+    {
+        const Rel release = loadRel("relEdhmLauncher");
+        const std::wstring base = fresh("sess-managed-optin");
+        const UpdaterSettings settings = settingsFor(base);
+        const std::wstring launcherIni = P(settings.launcherDir, L"launcher.ini");
+        const std::wstring pending = P(settings.launcherDir, L"pending-linux-update");
+        const std::wstring exe = P(settings.launcherDir, L"ed-up-launcher.exe");
+        ScriptedHttp http;
+        serveRelease(&http, release);
+        http.replies[latestUrl()] = ok(releaseJson(release));
+        Updater updater(http, settings);
+        const UpdateCheck offer = updater.check();
+        std::string error;
+        check(updater.downloadUpdate(offer, nullptr, {}, &error) && updater.commitManifest(offer, &error) &&
+                  http.count("ed-up-edhm-") == 0,
+              "the opted-out release is adopted without the optional EDHM download");
+        LauncherState state;
+        check(state.load(launcherIni, &error), "read the adopted release's settings");
+        state.setEdhm2dMigoto(true);
+        check(state.save(&error), "save the EDHM opt-in before running the old launcher");
+        writeAll(exe, "the old launcher");
+        auto managed = [&](Ui* ui) {
+            SessionEnv env = envFor(ui, &http, base, true, exe);
+            env.managedLinuxLauncher = true;
+            env.selectedGameDir = []() { return std::wstring(L"C:\\Elite"); };
+            return env;
+        };
+        {
+            Ui ui;
+            LauncherSession session(managed(&ui));
+            session.start();
+            check(ui.pump([&]() { return session.checkState() == CheckState::Available; }),
+                  "the managed launcher offers an update after opting into EDHM");
+            session.beginUpdate();
+            check(ui.pump([&]() { return ui.closed == 1; }) && fileExists(pending),
+                  "the replacement launcher has the pending release to resume");
+        }
+        const auto asset = std::find_if(release.manifest.assets.begin(), release.manifest.assets.end(),
+                                        [](const ManifestAsset& a) { return a.name.rfind("ed-up-edhm-", 0) == 0; });
+        check(asset != release.manifest.assets.end(), "the fixture has a separate EDHM asset");
+        if (asset == release.manifest.assets.end()) return;
+        const std::string assetUrl = kDownloads + release.name + "/" + asset->name;
+        const Reply goodAsset = http.replies.at(assetUrl);
+        http.replies[assetUrl].status = 500;
+        {
+            Ui ui;
+            LauncherSession session(managed(&ui));
+            session.start();
+            check(ui.pump([&]() { return ui.switched || session.edhmOptInDownloadFailed(); }) &&
+                      session.edhmOptInDownloadFailed() && ui.switched == 0 && fileExists(pending),
+                  "an opted-in managed resume tries the missing EDHM asset and waits after a failed download");
+        }
+        http.replies[assetUrl] = goodAsset;
+        {
+            Ui ui;
+            LauncherSession session(managed(&ui));
+            session.start();
+            check(ui.pump([&]() { return session.edhmOptInDownloadFailed() && session.checkState() == CheckState::UpToDate; }) &&
+                      ui.switched == 0 && fileExists(pending),
+                  "reopening after a failed optional download does not prompt for the incomplete patch");
+            session.retryEdhmOptInDownload();
+            check(ui.pump([&]() { return ui.switched != 0; }) && ui.switched == 1 &&
+                      payloadInfo().find("edhm_2dmigoto") != nullptr && !fileExists(pending),
+                  "retrying the opt-in download completes the pending patch before confirmation");
+        }
+        resetPayloadFiles();
+    }
+    // The restart flag alone is not approval to download a different launcher.
+    {
+        const std::wstring base = fresh("sess-loop");
+        const std::wstring exe = P(P(base, L"launcher"), L"ed-up-launcher.exe");
+        const Rel next = loadRel("relD");
+        const std::string previousLauncher = readAll(P(b.dir, L"ed-up-launcher.exe"));
+        writeAll(exe, previousLauncher);
+        ScriptedHttp http;
+        http.replies[latestUrl()] = ok(releaseJson(next));
+        serveRelease(&http, next);
         Ui ui;
         SessionEnv env = envFor(&ui, &http, base, true, exe);
         env.updatedFlag = true;
         LauncherSession session(env);
         session.start();
         check(ui.pump([&]() { return ui.switched == 1; }), "an --updated launcher that still differs carries on with the payload");
-        check(readAll(exe) == "a launcher that differs" && ui.restarted.empty() && ui.closed == 0, "and does not swap or restart again");
+        check(readAll(exe) == previousLauncher && ui.restarted.empty() && ui.closed == 0, "and does not swap or restart again");
         resetPayloadFiles();
     }
     // A download that does not match the signed manifest.
@@ -6065,6 +6483,12 @@ void testLauncherTranslations() {
         }
     }
     check(uiStrings >= 40, "the scan saw the launcher's buttons and labels: " + std::to_string(uiStrings));
+    const std::string language = l10nCode();
+    l10nSet("es");
+    check(trLine("Earlier update expired. Press Download for ED-UP 1.2.0.") ==
+              L"La actualizaci\u00f3n anterior caduc\u00f3. Descarga ED-UP 1.2.0.",
+          "the expiry notice is translated and keeps the newly offered version");
+    l10nSet(language);
 }
 
 void testLauncherFixes() {
