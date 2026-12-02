@@ -501,13 +501,14 @@ struct State : DrawHot {
     uint64_t auditNoted = 0, auditNoteMs = 0;
     uint64_t auditLastShadow = 0, auditLastGet = 0;
     uint64_t vsSets = 0, vsSetsNoHash = 0, psSets = 0, psSetsNoHash = 0;
-    // The Map hook's memo of a resource's kind and size by address (hookedMap
-    // says why), 64 slots direct-mapped.
+    // The Map hook's memo of a resource's kind, size and structured stride by address
+    // (hookedMap says why), 1024 slots Fibonacci-hashed (draw_fast_path.h).
     struct MapMemo {
         void*    res = nullptr;
         uint32_t byteWidth = 0;
+        uint32_t stride = 0;
     };
-    MapMemo mapMemo[64];
+    MapMemo mapMemo[kMapMemoSlots];
     PFN_Draw                 realDraw = nullptr;
     PFN_DrawAuto             realDrawAuto = nullptr;
     PFN_DrawIndexed          realDrawIndexed = nullptr;
@@ -3698,6 +3699,9 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
     if (mapData0 && type != D3D11_MAP_READ && mapui::systemOpen()) mapui::bodyConstantsMapped(res, mapped->pData);
     // Only the one buffer we care about, so this is a pointer compare on a very
     // hot path and nothing more.
+    bool knownBufDesc = false;
+    uint32_t knownBufBytes = 0;
+    uint32_t knownBufStride = 0;
     if (mapSub0 && res == s->compositeCb) {
         if (!runtimeVrProfile()) flatRuntimeMapBounceNoteKind(res,true);
         // GetType FIRST here too, for the reason spelled out in the branch below.
@@ -3712,13 +3716,25 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
         // warning and the fix; this one carried neither. mapBufferDesc asks
         // GetType first for every caller.
         UINT byteWidth = 0;
-        if (mapBufferDesc(res, &byteWidth)) {
+        UINT stride = 0;
+        if (mapBufferDesc(res, &byteWidth, &stride)) {
+            knownBufDesc = true;
+            knownBufBytes = byteWidth;
+            knownBufStride = stride;
             if (byteWidth <= sizeof(s->shadow)) {
                 s->mappedResource = res;
                 s->mappedData = mapped->pData;
                 s->mappedBytes = byteWidth;
             }
         } else {
+            knownBufDesc = true;
+            knownBufBytes = 0;
+            knownBufStride = 0;
+            State::MapMemo& stale = s->mapMemo[mapMemoIndex(res)];
+            if (stale.res == res) {
+                stale.byteWidth = 0;
+                stale.stride = 0;
+            }
             // The address is no longer our buffer. Forget it so the next
             // composite draw can learn the real one.
             s->compositeCb = nullptr;
@@ -3735,17 +3751,19 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
         // buffer description (mapBufferDesc's, which asks GetType first). That
         // is a stack smash, and it brought the whole process down on the
         // first frame.
-        // The kind and size, memoised by address: a Map a draw at three
-        // thousand draws paid the two COM calls each for a detector that
-        // wants one buffer (the review of 2026-09-09: up to 0.4 ms a frame).
-        // A recycled address gives the detector one wrong size for one
-        // observe, which it survives.
-        State::MapMemo& mm = s->mapMemo[(reinterpret_cast<uintptr_t>(res) >> 6) & 63];
+        // The kind, size and structured stride, memoised by address in 1024
+        // Fibonacci-hashed slots (draw_fast_path.h): avoids repeated COM calls
+        // and 64-slot thrash when frames map hundreds of buffers.
+        State::MapMemo& mm = s->mapMemo[mapMemoIndex(res)];
         if (mm.res != res) {
             mm.res = res;
             mm.byteWidth = 0;
-            mapBufferDesc(res, &mm.byteWidth);   // stays 0 for a texture
+            mm.stride = 0;
+            mapBufferDesc(res, &mm.byteWidth, &mm.stride);   // stays 0 for a texture
         }
+        knownBufDesc = true;
+        knownBufBytes = mm.byteWidth;
+        knownBufStride = mm.stride;
         if (!runtimeVrProfile()) flatRuntimeMapBounceNoteKind(res,mm.byteWidth != 0);
         if (mm.byteWidth && glitchFrameWantsBuffer(mm.byteWidth)) {
             s->camResource = res;
@@ -3761,7 +3779,8 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext* self, ID3D11Resource* r
     // pointer compares while live, one relaxed load while not.
     if (mapData0 && type != D3D11_MAP_READ) engineVelocityResourceMapped(res, mapped->pData, static_cast<int>(type));
     // F44 (TEMPORARY instrument, fix.native_on_foot_marker_probe): a watched t33 pool's mapped pointer and map type (two loads while off).
-    if (mapData0 && type != D3D11_MAP_READ && nativeOnFootMarkerProbeLive()) nativeOnFootMarkerProbeMap(res, mapped->pData, static_cast<int>(type));
+    if (mapData0 && type != D3D11_MAP_READ && nativeOnFootMarkerProbeLive())
+        nativeOnFootMarkerProbeMap(res, mapped->pData, static_cast<int>(type), knownBufDesc, knownBufBytes, knownBufStride);
     // The billboard loan's target, independent of the chain above on
     // purpose: the buffer the glare train reads may BE the composite's or
     // the camera's, and must not steal either shadow's slot. Pointer compare
