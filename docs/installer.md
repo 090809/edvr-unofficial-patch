@@ -710,8 +710,8 @@ only when its Steam app identity identifies Elite; a different shortcut's prefix
 is ignored. The launcher receives `--store steam` even when a DOS drive alias
 prevents Windows-side discovery from recognizing the folder again.
 
-Under Wine and Proton, **Play VR** requests `steam://launch/359320/VR` and
-**Play flat** requests `steam://launch/359320/option1`. Elite's Steam launch
+Under Wine and Proton, **Play** requests `steam://launch/359320/VR` with **VR**
+selected and `steam://launch/359320/option1` with **FLAT** selected. Elite's Steam launch
 configuration maps those options to `/VR` and `/novr` respectively.
 [Proton's Steam helper](https://github.com/ValveSoftware/Proton/blob/proton_11.0/steam_helper/steam.c)
 forwards those addresses to Steam and treats bare `launch` and `rungameid`

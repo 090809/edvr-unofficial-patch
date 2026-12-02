@@ -351,7 +351,9 @@ std::wstring mirrorDirOfGame(const GameInstall& game) {
     return mirrorDirFor(game, mirrorRootOfApp());
 }
 
+#ifndef EDUP_LAUNCHER
 void loadSettings(const std::string& edition);
+#endif
 
 // The report keeps no native scrollbar (an EDIT's bar is the one piece of
 // stock chrome the drawn look could not restyle); the parent paints the
@@ -461,6 +463,7 @@ int scopeIndex(const std::string& scope) {
     return scope == "vr" ? 1 : scope == "flat" ? 2 : 0;
 }
 
+#ifndef EDUP_LAUNCHER
 // The settings file the screen edits for a scope: the one scope that installs only one of
 // them, else the file the game's 3D mode runs on (flat for modes 0 and 1, VR otherwise and when
 // the mode is unknown).
@@ -480,6 +483,7 @@ void syncSettingsSelector() {
     ShowWindow(g.settingsVr, settingsShown && scope != "flat" ? SW_SHOW : SW_HIDE);
     ShowWindow(g.settingsFlat, settingsShown && scope != "vr" ? SW_SHOW : SW_HIDE);
 }
+#endif
 
 void rebuildStatus();
 void applyLayout();
@@ -658,11 +662,12 @@ void applyLayout() {
         moveContentControl(g.search, dp(kMargin + kCardPad), y, dp(320), textH, TRUE);
     }
 
-    // Shown or hidden by the scope, not by the screen alone, so it runs after the loop above.
-    syncSettingsSelector();
 #ifdef EDUP_LAUNCHER
     layoutLauncherControls();
     layoutCaptionControls();
+#else
+    // Shown or hidden by the scope, not by the screen alone, so it runs after the loop above.
+    syncSettingsSelector();
 #endif
     InvalidateRect(g.window, nullptr, TRUE);
 }
@@ -894,7 +899,11 @@ void rebuildStatus() {
     if (g.mode.known && g.mode.mode == edvr::GameMode::Flat && modeScope == "vr") {
         g.scopeLine = tr(L"This install does not include flat: ED-UP stays out of the way.");
     } else if (g.mode.known && g.mode.mode == edvr::GameMode::Vr && modeScope == "flat") {
+#ifdef EDUP_LAUNCHER
+        g.scopeLine = tr(L"This install only includes flat mode. Turn 3D off in Elite or select FLAT and press Play.");
+#else
         g.scopeLine = tr(L"This install does not include VR: turn 3D off in Elite or use Play flat.");
+#endif
     }
 }
 
@@ -1047,11 +1056,19 @@ void paintSettingsScreen(HDC dc) {
 
     // The search box is a real edit control with its 3D border taken off, so
     // the frame around it is drawn here to match everything else.
-    // Its right edge stops cleanly short of the VR/Flat selector at x=390, so the two read as separate controls.
+    // Its right edge stops cleanly short of the right-side mode readout/selector at x=390.
     RECT search{dp(kMargin + kCardPad) - dp(6), dp(230), dp(kMargin + kCardPad) + dp(328),
                 dp(262)};
     ui::fillRounded(dc, search, dp(6), t.control);
     ui::strokeRounded(dc, search, dp(6), t.controlBorder);
+#ifdef EDUP_LAUNCHER
+    if (g.haveSurvey) {
+        RECT modeBox{dp(390), dp(230), dp(g.layoutWidth - kMargin - kCardPad), dp(262)};
+        const std::wstring modeText = std::wstring(tr(L"Launch Mode")) + L": " +
+                                      tr(g.settingsEdition == "vr" ? L"VR" : L"FLAT");
+        ui::drawText(dc, modeText, modeBox, f.caption, t.subtext, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+#endif
 }
 
 void paintWindow(HWND window) {
@@ -1187,27 +1204,24 @@ void showSurvey() {
     applyLayout();
 }
 
+#ifndef EDUP_LAUNCHER
 // Loads one settings file into the settings screen. Before a folder is chosen there
 // is nothing to load; the choice is kept for when there is.
 void loadSettings(const std::string& edition) {
     g.settingsEdition = edition;
-    if (!g.haveSurvey) {
-#ifdef EDUP_LAUNCHER
-        launcherUpdateSettingsToggle();
-#endif
-        return;
-    }
+    if (!g.haveSurvey) return;
     const std::wstring mirrorDir = mirrorDirOfGame(g.survey.game);
     g.settings.load(g.survey.game.dir, edition, mirrorDir);
     settingsListSetModel(g.settingsList, &g.settings, mirrorDir);
-#ifdef EDUP_LAUNCHER
-    launcherUpdateSettingsToggle();
-#endif
 }
+#endif
 
 void selectInstall(size_t index) {
     if (index >= g.installs.size()) {
         g.haveSurvey = false;
+#ifdef EDUP_LAUNCHER
+        loadLauncherSettings();
+#endif
         showSurvey();
         return;
     }
@@ -1220,7 +1234,11 @@ void selectInstall(size_t index) {
     // The scope this folder gets: the one the run was started with, else the folder's own, else both.
     SendMessageW(g.scopeCombo, CB_SETCURSEL, scopeIndex(g.args.scope.empty() ? defaultScope(g.survey) : g.args.scope), 0);
     g.mode = eliteGameMode();
+#ifdef EDUP_LAUNCHER
+    loadLauncherSettings();
+#else
     loadSettings(editionFor(scopeChoice()));
+#endif
     showSurvey();
 #ifdef EDUP_LAUNCHER
     launcherCheckEdhmInterference();
@@ -1228,21 +1246,27 @@ void selectInstall(size_t index) {
 #endif
 }
 
-// The scope prompt changed. A settings screen on a file the new scope does not install moves to
-// the one it does; the status and the selector follow.
+// The launcher edits the mode picked on Play. The standalone installer's settings
+// selector still follows the setup scope.
 void scopeChanged() {
+#ifndef EDUP_LAUNCHER
     const std::string scope = scopeChoice();
     if (scope != "both" && scope != g.settingsEdition) loadSettings(scope);
+#endif
     showSurvey();
+#ifndef EDUP_LAUNCHER
     syncSettingsSelector();
+#endif
 }
 
+#ifndef EDUP_LAUNCHER
 void settingsEditionPicked(const std::string& edition) {
     if (edition == g.settingsEdition) return;
     loadSettings(edition);
     syncSettingsSelector();
     InvalidateRect(g.window, nullptr, TRUE);
 }
+#endif
 
 void addInstall(const GameInstall& game) {
     for (size_t i = 0; i < g.installs.size(); ++i) {
@@ -1597,7 +1621,11 @@ bool runAction(AppArgs::Act action) {
     setReport(text);
 
     g.survey = surveyTarget(g.survey.game, mirrorDir);
+#ifdef EDUP_LAUNCHER
+    loadLauncherSettings();
+#else
     loadSettings(g.settingsEdition);
+#endif
     showSurvey();
     return result.ok;
 }
@@ -1699,6 +1727,9 @@ void saveLogs() {
     if (wine) applyLayout();  // brings up the two buttons
 }
 void showScreen(Screen screen) {
+#ifdef EDUP_LAUNCHER
+    if (g.screen != Screen::Settings && screen == Screen::Settings) loadLauncherSettings();
+#endif
     g.screen = screen;
 #ifdef EDUP_LAUNCHER
     if (g.tabPlay)
@@ -1742,11 +1773,13 @@ void createControls(HWND window) {
     SendMessageW(g.scopeCombo, CB_SETCURSEL, 0, 0);
     place(g.scopeCombo, kClientWidth - kMargin - kCardPad - 218, kScopeY, 218, 30, Screen::Install);
 
+#ifndef EDUP_LAUNCHER
     // The settings screen's file selector, two segmented buttons inside the Settings card.
     g.settingsVr = ui::makeButton(window, L"VR", kIdSettingsVr, ui::ButtonStyle::SegmentActive, f.body);
     g.settingsFlat = ui::makeButton(window, L"Flat", kIdSettingsFlat, ui::ButtonStyle::Segment, f.body);
     place(g.settingsVr, 390, 230, 148, 32, Screen::Settings);
     place(g.settingsFlat, 546, 230, 150, 32, Screen::Settings);
+#endif
 
     // Still a real combo -- keyboard selection and the wheel are the two
     // things a hand-rolled dropdown gets subtly wrong -- but owner-drawn,
@@ -1792,7 +1825,7 @@ void createControls(HWND window) {
     // both-screens, so it painted through the settings page -- and the
     // window's own close box already does the job.
 
-    g.search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0,
+    g.search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0,
                                10, 10, window,
                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSearch)), nullptr,
                                nullptr);
@@ -2039,8 +2072,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             if (code != BN_CLICKED) return 0;
             switch (id) {
                 case kIdBrowse: browseForFolder(); return 0;
+#ifndef EDUP_LAUNCHER
                 case kIdSettingsVr: settingsEditionPicked("vr"); return 0;
                 case kIdSettingsFlat: settingsEditionPicked("flat"); return 0;
+#endif
                 case kIdInstall: runAction(AppArgs::Act::Install); return 0;
                 case kIdRepair: runAction(AppArgs::Act::Repair); return 0;
                 case kIdUninstall: runAction(AppArgs::Act::Uninstall); return 0;
