@@ -11,7 +11,8 @@
 #include "gpu_census.h"     // the hologram resolve's three sub-sections (DoorHoloDepthCopy, DoorHoloNearLight, DoorHoloResolveDraw)
 #include "ui_content.h"
 #include "holo_material.h"
-#include "holo_families.h"  // the eleven hologram family hashes and the canopy: the depth pass's lists; the crisp take keeps its own eight there (kHoloFamiliesTake)
+#include "holo_families.h"
+#include "ui_depth_vs.h"  // the eleven hologram family hashes and the canopy: the depth pass's lists; the crisp take keeps its own eight there (kHoloFamiliesTake)
 
 #include <windows.h>
 
@@ -66,9 +67,9 @@ namespace {
 // crisp-ui-handoff.md, A1): the textureless vector widget shader, the
 // glyph-atlas text shader, the BC7 icon shader. What they draw into is a UI
 // surface.
-constexpr uint64_t kGuiVector = 0x666EF0C4C616F67Eull;
-constexpr uint64_t kGuiText   = 0x1012E00B3CB44469ull;
-constexpr uint64_t kGuiIcons  = 0xA3E5D3FCBC1165F8ull;
+constexpr uint64_t kGuiVector = kUiDepthGuiVectorVs;
+constexpr uint64_t kGuiText   = kUiDepthGuiTextVs;
+constexpr uint64_t kGuiIcons  = kUiDepthGuiIconsVs;
 // The flight HUD's vector family, drawn straight into the eye (hud_grain.h,
 // removed 2026-09-29).
 constexpr uint64_t kFlightHud = 0xB7790CBFC6554097ull;
@@ -131,7 +132,7 @@ constexpr uint64_t kSpritePs  = 0x63ABD86359B57D01ull;
 // disassembly, 2026-09-08 -- the same shape as the menu panel's, which
 // takes t1 through s1 at TEXCOORD6).
 constexpr uint64_t kHoloPanelPs = kHoloLitPs;
-constexpr uint64_t kRingVs=0xB12F7A618E1BDE98ull, kRingPs=0x42AC0CACC9CDF72Bull;
+constexpr uint64_t kRingVs=kUiDepthRingVs, kRingPs=0x42AC0CACC9CDF72Bull;
 constexpr uint64_t kOrbitalVs=0xC7FA0C0F5DD49180ull, kOrbitalPs=0x6EEF165A350DA30Full;
 static_assert(kOrbitalVs==orbital_width::kVs && kOrbitalPs==orbital_width::kPs,"the orbit-line shader the module scales is the one this twin follows");
 // THE DRIVES' SMOKE (fix.temporal_aa_smoke, 2026-09-09): the trail a ship
@@ -144,7 +145,7 @@ static_assert(kOrbitalVs==orbital_width::kVs && kOrbitalPs==orbital_width::kPs,"
 // heat haze was withheld (the census of 13:03, the dump of 14:56). Through
 // the coverage pass the flight HUD uses, the smoke's dense core writes its
 // own depth for the pass (kSmokeDepthHlsl) and the pass keeps it in place.
-constexpr uint64_t kSmokeVs = 0x5E417E9DF2E7F9E6ull;
+constexpr uint64_t kSmokeVs = kUiDepthSmokeVs;
 constexpr uint64_t kSmokePs = 0xBD801F2FB02522EBull;
 bool g_smokeOn = true;
 Microsoft::WRL::ComPtr<ID3D11PixelShader> g_smokeCoronaShader;
@@ -153,7 +154,7 @@ bool g_smokeCoronaCompileTried=false;
 // nothing; the interface surface in its slot 0 is a leftover binding, and
 // the surface rule took it for a composite on the loading screen
 // (2026-09-07). Never treated.
-constexpr uint64_t kNullPsMesh = 0xB018D143700AB803ull;
+constexpr uint64_t kNullPsMesh = kUiDepthNullPsMeshVs;
 
 constexpr uint32_t kMaxSurfaces = 64;      // a session showed thirteen
 constexpr uint32_t kMaxHashes = 16;

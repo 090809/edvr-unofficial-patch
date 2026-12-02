@@ -52,6 +52,8 @@ void fssPanelConfigure(Config& cfg);
 namespace detail {
 extern bool g_fssPanelEnabled;
 }  // namespace detail
+inline constexpr uint64_t kFssPanelColorVs   = 0xA888D51024D9798Eull;
+inline constexpr uint64_t kFssPanelPrepassVs = 0xB018D143700AB803ull;
 inline bool fssPanelWantsDraws() { return detail::g_fssPanelEnabled; }
 
 // Called for eye draws. Matches X n=6 i=1, then the bound vertex shader's

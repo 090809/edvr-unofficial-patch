@@ -2,6 +2,7 @@
 
 #include <d3d11.h>
 #include <cstdint>
+#include "../common/celestial_math.h"
 
 namespace edvr {
 // Planet patch motion (docs/terrain-motion-dispatch-cost-2026-09-17.md, 2026-10-06 "the design").
@@ -26,7 +27,6 @@ extern bool g_celestialLive;
 extern bool g_celestialAnyWatched;
 }  // namespace detail
 
-constexpr uint64_t kCelestialPatchVs = 0x72BDD292154158ADull;   // the colour pass; its PS is 76849D64AC657DB9
 
 // The draw path's own first test, one load. Live = configured on (fix.temporal_aa in the VR build), not stood down, and the
 // supercruise gate open (below).

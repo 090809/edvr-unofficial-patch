@@ -488,7 +488,7 @@ struct State : DrawHot {
             void*    ptr = nullptr;
             uint64_t hash = 0;
             uint32_t gen = 0;   // the registry's generation at the lookup
-            uint8_t  mayWant = kVsMayWantAll;   // vsMayWantByte(hash), computed at the lookup (read for the vertex shader memo only)
+            uint8_t  mayWant = kVsMayWantAllWithBypass;   // vsDrawFlagsByte(hash), computed at the lookup (read for the vertex shader memo only)
         };
         Entry e[kSlots] = {};
     };
@@ -507,6 +507,9 @@ struct State : DrawHot {
         uint32_t byteWidth = 0;
     };
     MapMemo mapMemo[64];
+    // Per-frame rigid-draw DSVs already settled for temporalPassNoteRigidDraw (cleared at vScreenFrameBoundary).
+    void* rigidDoneDsv[2] = {nullptr, nullptr};
+    bool  rigidDoneAll = false;
     PFN_Draw                 realDraw = nullptr;
     PFN_DrawAuto             realDrawAuto = nullptr;
     PFN_DrawIndexed          realDrawIndexed = nullptr;
@@ -3453,7 +3456,7 @@ void STDMETHODCALLTYPE hookedOMSetBlendState(ID3D11DeviceContext* self, ID3D11Bl
 // answer a consumer cannot tell from "no shader".
 uint64_t shaderHashMemo(State::ShaderMemo& m, void* shader, uint8_t* mayWant = nullptr) {
     if (!shader) {
-        if (mayWant) *mayWant = kVsMayWantAll;
+        if (mayWant) *mayWant = kVsMayWantAllWithBypass;
         return 0;
     }
     // Fibonacci hashing: the top 10 bits of the pointer times 2^64/phi, so
@@ -3468,7 +3471,7 @@ uint64_t shaderHashMemo(State::ShaderMemo& m, void* shader, uint8_t* mayWant = n
         e.ptr = shader;
         e.gen = gen;
         e.hash = lookupShaderHash(shader);
-        e.mayWant = vsMayWantByte(e.hash);
+        e.mayWant = vsDrawFlagsByte(e.hash);
     }
     if (mayWant) *mayWant = e.mayWant;
     return e.hash;
@@ -3479,7 +3482,7 @@ void STDMETHODCALLTYPE hookedVSSetShader(ID3D11DeviceContext* self, ID3D11Vertex
     if (g_flatComputeInternal) { g_state->realVSSetShader(self, vs, ci, n); return; }
     if (!foreignContext(self)) flatIssueEpochBumpStage();
     if (!foreignContext(self)) {
-        uint8_t mayWant = kVsMayWantAll;
+        uint8_t mayWant = kVsMayWantAllWithBypass;
         const uint64_t h = shaderHashMemo(g_state->vsMemo, vs, &mayWant);
         bindingSetShader(BindSlot::Vs, vs, h);
         bindingSetVsMayWant(mayWant);
@@ -5971,6 +5974,92 @@ void STDMETHODCALLTYPE hookedDrawInstanced(ID3D11DeviceContext* self, UINT perIn
     if (starGlow && vrStarGlowAfterMayAct()) starGlowAfterDraw(self, 'N', perInstance, drawn, args, v);
     if (self == g_state->ownerCtx && pixelProbeLive(g_state)) pixelProbeAfterEye(g_state, self, perInstance, drawn, false);
 }
+// VR world-mesh bypass for DrawIndexedInstanced when the draw gate is open
+// (e.g. DLSS / temporal AA ON). Eligible eye-target world meshes with count > 6 skip
+// the 40-branch beginPanelOverride / forwardWithVerdict ladder while running every
+// required per-draw action (counts, depthProbe, holoDepth skip, engineVelocity,
+// GpuCensusAlteredScope, ConcoursePaneScope, mask counters, and DrawClock realCall).
+static __forceinline bool tryWorldMeshBypassX(ID3D11DeviceContext* self, UINT perInstance,
+                                              UINT instances, UINT startIndex, INT baseVertex,
+                                              UINT startInstance, DrawClock& clock) {
+    State* const s = g_state;
+    if (self != s->ownerCtx || !drawGateWanted()) return false;
+    const uint32_t rtvGen = bindingGeneration(BindSlot::Rtv0);
+    const uint32_t dsvGen = bindingGeneration(BindSlot::Dsv0);
+    void* const dsv0 = bindingGet(BindSlot::Dsv0);
+    void* const deskBack = desktopWindowBackIdentity();
+    const ResourceInfo* const deskRt = deskBack ? rtv0Resolved(s) : nullptr;
+    const bool deskSafe = !deskBack || !deskRt || deskRt->resource != deskBack;
+    const uint8_t mayWant = bindingVsMayWant();
+    const bool uiLive = uiLayerLive();
+    const bool depthWanted = depthProbeWanted();
+    const bool starGlowActive = vrStarGlowWanted() &&
+        (detail::g_vrStarGlowPending.load(std::memory_order_relaxed) || uiLayerHudGlowPending() || vrStarGlowAfterMayAct());
+    const bool sunglareMayNominate = perInstance > 10000u && sunglareWorldActive() &&
+        bindingGet(BindSlot::VsCb0) != nullptr && bindingGet(BindSlot::VsCb0) != s->sceneCbNominated;
+    const bool scrimMayMatch = scrimWantsDraws() && scrimWashShape('X', perInstance, instances) && !scrimWashSrv0Declines();
+    const bool rigidSettled = s->rigidDoneAll || !temporalPassWantsFssChrome() ||
+        !glitchFrameIsSceneDraw(bindingShaderHash(BindSlot::Vs)) ||
+        (dsv0 != nullptr && (dsv0 == s->rigidDoneDsv[0] || dsv0 == s->rigidDoneDsv[1]));
+    const WorldBypassInputs in{
+        /*ownerCtx*/ true,
+        /*gateWanted*/ true,
+        /*rtv0EyeValid*/ s->rtv0EyeGen == rtvGen && s->rtv0Eye,
+        /*indexCount*/ perInstance,
+        /*instances*/ instances,
+        /*panelSizeCheckActive*/ panelCurveWants() || s->distanceEnabled,
+        /*vsBypassAllowed*/ vsMayBypassWorld(mayWant),
+        /*depthProbeReady*/ !depthWanted || (depthProbeCanFastDraw(dsv0) && !depthProbeEyeDrawNeedsNote(dsv0)),
+        /*uiDepthCleanHit*/ !uiDepthWantsDraws() || uiDepthEyeDrawMemoHitClean(bindingEyeKeyGeneration()),
+        /*uiLayerHdrSafe*/ !uiLayerIssueBlocked() && !uiLayerSeedDiagnostics() && !uiLayerCrispPending() &&
+            !uiLayerMapRunHeld() && (!uiLive || uiLayerTargetKindAt(rtvGen) == 1),
+        /*uiLayerOtherQuiet*/ !uiLayerWatching() || !uiLayerNoteOtherMayAct(perInstance, rtvGen, dsvGen),
+        /*rigidDrawSettled*/ rigidSettled,
+        /*noActiveProbeOrFix*/ deskSafe && s->glareClamp == 0 && !s->curveThisDraw && !s->introCurveThisDraw &&
+            ((s->bindAuditSeq + 1u) & 1023u) != 0 &&
+            !s->quadSkipArmed && !quadProbeWants() &&
+            !(loaderPanelWants() && s->eyeDrawsLastFrame < kSceneEyeDraws) &&
+            !drawCensusArmed() && s->censusSkipCount == 0 && s->censusSkipRangeCount == 0 &&
+            !(objectProbeWantsDraws() && objectProbeEyeDrawNeedsCall('X', instances)) &&
+            !sunglareMayNominate && !scrimMayMatch && !starGlowActive &&
+            !pixelProbeLive(s) && !g_vrWorldWants && !vscreenFootprintWanted() &&
+            !cockpitGlassLegacyLive() && !cockpitGlassProbeLive() &&
+            !srvTurretHudWantsDraws() && !mapui::pointerOpen() &&
+            !concourseVrProbeToneArmed() && !concourseVrBakeToneArmed() && !concourseVrBakeSnapArmed() &&
+            !nativeOnFootSpawnLive() && !(nativeOnFootCoatPackLive() && nofoot::f157::countsMatch(perInstance, instances)) &&
+            !nativeOnFootBodyCullWanted() && !nativeOnFootMarkerFixPending() && !nativeOnFootLabelPending() &&
+            !flatTemporalCapturing() && !temporalPassWantsDraw()
+    };
+    if (!worldBypassTaken(in)) return false;
+    ++s->bindAuditSeq;
+    if (depthWanted) depthProbeNoteDrawFast(self, dsv0, true, false);
+    ++s->eyeDrawsThisFrame;
+    if (uiDepthHologramWantsDraws()) {
+        uiDepthHologramSkippedDraw();
+        maskNoteSkip(MaskSkip::HoloDepth);
+    }
+    engineVelocityBeforeDraw(self, true);
+    engineVelocityNoteSkinDraw(self, startInstance, instances);
+    maskNoteDraw();
+    if (uiLive) maskNoteSkip(MaskSkip::UiFamily);
+    const AlteredDraw altered(classifyAlteredDraw(true, true, engineVelocityDrawSubstituted(), false));
+    const int64_t r0 = clock.on ? qpcNow() : 0;
+    {
+        GpuCensusAlteredScope timed(self, altered);
+        ConcoursePaneScope pane(self, perInstance, startIndex, baseVertex, 'X', kConcoursePaneCalls);
+        if (!pane.withheld()) {
+            s->realDrawIndexedInstanced(self, perInstance, instances, startIndex, baseVertex, startInstance);
+            while (pane.nextMirrorPass())
+                s->realDrawIndexedInstanced(self, perInstance, instances, startIndex, baseVertex, startInstance);
+        }
+    }
+    if (clock.on) clock.realCall(r0);
+    if (screenMotionLive() && !uiLayerRedirecting() && !uiLayerWorldReissuePending()) {
+        maskNoteSkip(MaskSkip::ScreenUi);
+        maskNoteSkip(MaskSkip::ScreenRecognize);
+    }
+    return true;
+}
 void STDMETHODCALLTYPE hookedDrawIndexedInstanced(ID3D11DeviceContext* self,
                                                   UINT perInstance, UINT instances,
                                                   UINT startIndex, INT baseVertex,
@@ -6021,6 +6110,7 @@ void STDMETHODCALLTYPE hookedDrawIndexedInstanced(ID3D11DeviceContext* self,
     noteStaleForward(kSlotDrawIndexedInstanced, reinterpret_cast<const void*>(g_state->realDrawIndexedInstanced),
                      "DrawIndexedInstanced");
     DrawClock clock;
+    if (tryWorldMeshBypassX(self, perInstance, instances, startIndex, baseVertex, startInstance, clock)) return;
     // The sub-draw probe re-issues this draw from the verdict path, which
     // never sees these arguments. Stashed only while armed.
     if (g_state->quadSkipArmed || quadProbeWants() || (loaderPanelWants() && g_state->eyeDrawsLastFrame < kSceneEyeDraws)) {
@@ -6117,6 +6207,17 @@ void STDMETHODCALLTYPE hookedDrawIndexedInstanced(ID3D11DeviceContext* self,
                 ID3D11Buffer* scene=nullptr;self->VSGetConstantBuffers(1,1,&scene);
                 temporalPassNoteRigidDraw(temporalEye, scene, sceneVs);
                 if(scene)scene->Release();
+            }
+            if (recognisedScene) {
+                const bool passOn = temporalPassWantsFssChrome();
+                const bool w0 = passOn && temporalPassWantsRigidDraw(0);
+                const bool w1 = passOn && temporalPassWantsRigidDraw(1);
+                if (!w0 && !w1) {
+                    g_state->rigidDoneAll = true;
+                } else if (temporalEye >= 0 && temporalEye < 2 &&
+                           (!passOn || !temporalPassWantsRigidDraw(temporalEye))) {
+                    if (void* doneDsv = bindingGet(BindSlot::Dsv0)) g_state->rigidDoneDsv[temporalEye] = doneDsv;
+                }
             }
             // TEMPORARY (the concourse cull's VR bake, concourse_pane.h): while a bake runs, each eye's camera rows (VS b1 270..279) are copied on the GPU at its first
             // recognised scene draw of the frame. One relaxed load otherwise.
@@ -7822,6 +7923,9 @@ void vScreenFrameBoundary() {
     // glitchFrameBoundary, which closes the same frame.
     transitionFlashEyeBaseFrameBoundary(s->frameNo);
     s->eyeDrawsThisFrame = 0;
+    s->rigidDoneDsv[0] = nullptr;
+    s->rigidDoneDsv[1] = nullptr;
+    s->rigidDoneAll = false;
     ++s->frameNo;
 
     // The draw path's subscriber gate for the frame about to start. Forty

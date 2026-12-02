@@ -28,8 +28,8 @@ namespace {
 // The pair, as dumped and transcribed. A game update that rebuilds them
 // changes these hashes and the fix goes inert with a note, exactly like a
 // pinned exposure shader.
-constexpr uint64_t kColorHash   = 0xA888D51024D9798Eull;
-constexpr uint64_t kPrepassHash = 0xB018D143700AB803ull;
+constexpr uint64_t kColorHash   = kFssPanelColorVs;
+constexpr uint64_t kPrepassHash = kFssPanelPrepassVs;
 
 float g_factor = 1.0f;
 

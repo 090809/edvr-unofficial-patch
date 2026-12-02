@@ -677,6 +677,12 @@ inline bool paramsForGroup(const EyeFrame& e, Group group, int pushCm, int gapCm
 inline constexpr uint64_t kGunnerSheetVs = 0x5DAD41AA66757CE3ull;
 inline constexpr uint64_t kGunnerSheetAltVs = 0xA888D51024D9798Eull;
 inline constexpr uint64_t kGunnerCardsVs = 0xC4B4B334B26E81A9ull;
+inline constexpr uint64_t kSchematicTerrainVs = 0x4EDE4BC9003BE352ull;
+inline constexpr uint64_t kRadarIconVs = 0x5B0068AF5630F96Bull;
+inline bool matchesAnyVs(uint64_t vs) {
+    return isFamilyVs(vs) || vs == kGunnerSheetVs || vs == kGunnerSheetAltVs ||
+           vs == kGunnerCardsVs || vs == kSchematicTerrainVs || vs == kRadarIconVs;
+}
 inline constexpr uint32_t kGunnerSheetIndices = 2016;
 inline constexpr uint32_t kGunnerCardsIndices = 288;
 inline constexpr int kGunnerCardsSignature = 1;

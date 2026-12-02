@@ -576,4 +576,11 @@ void main(float2 uv : TEXCOORD0)
 }
 )HLSL";
 
+
+namespace mapui {
+inline constexpr uint64_t kVsPanelA = 0xC4B4B334B26E81A9ull, kVsPanelC = 0x5DAD41AA66757CE3ull, kVsHoverHalo = 0xB10B032BDFD46700ull;
+inline bool isPanelVs(uint64_t vs) { return vs == kVsPanelA || vs == kVsPanelC; }
+inline int panelIndex(uint64_t vs) { return vs == kVsPanelA ? 0 : vs == kVsPanelC ? 1 : -1; }
+} // namespace mapui
+
 } // namespace edvr
