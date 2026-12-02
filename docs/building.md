@@ -234,10 +234,13 @@ fails, download its `edvr-diagnostics-` artifact and read its build logs and
 saved fixture before changing a gate. The complete Actions job log is also
 available through `gh run view $runId --log`.
 
-For a real release, merge and push the validated source to `main`, then make
-and push its exact version tag from a clean checkout. A pushed `v*` tag runs
-the same full validation and packaging at that tag; the workflow refuses a tag
-whose name is not a semantic version. Once the tagged run lists an
+For a real release, choose the validated commit on `development` and push its
+exact version tag from a clean checkout. `main` moves to that tag only after
+the release is published (below), so the site and wiki, which deploy from
+`main`, describe only released code. A pushed `v*` tag runs the same full
+validation and packaging at that tag, and signs the binaries through SignPath
+(see "To sign the binaries" below); the workflow refuses a tag whose name is
+not a semantic version. Once the tagged run lists an
 `edvr-packages-` artifact under `ARTIFACTS`, use the exact name from the highest
 listed attempt.
 The Windows job uploads it after validation and packaging. You can sign the
@@ -245,10 +248,11 @@ manifests and create the draft while the Linux installers are pending or if
 their job fails.
 
 ```powershell
-git switch main
-if ($LASTEXITCODE -ne 0) { throw 'Cannot switch to main' }
-git pull --ff-only
-if ($LASTEXITCODE -ne 0) { throw 'Cannot update main' }
+git fetch origin
+if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch' }
+$commit = 'RELEASE_COMMIT'      # the validated commit on origin/development
+git switch --detach $commit
+if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the release commit' }
 if (git status --porcelain) { throw 'Checkout must be clean before tagging' }
 $version = 'VERSION'            # for example '0.20.0'
 git tag "v$version"
@@ -287,7 +291,7 @@ launcher this build packages and carries that launcher block, which makes
 0.1.0 replace itself and read the schema-2 manifest from then on. It also lists,
 truthfully, each file that has a schema-1 item. It stays until a decision retires it
 (`docs/design-manifest-schema2-2026-11-12.md`). `SHA256SUMS` lists every one of them. The
-workflow never signs. Sign both manifests in your own terminal, because
+workflow never signs the manifests. Sign them in your own terminal, because
 `sign_manifest.py` refuses to run anywhere else, and it reads the private key
 from a hidden prompt or, with `--key-stdin`, from one line on stdin so your
 password manager's command line can supply it. The key is never kept in a
@@ -336,6 +340,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed' }
 ```
 
 For a prerelease tag, add `--prerelease` to `gh release create` as well.
+
+Review the draft, then publish it. After publishing, fast-forward `main` to the
+tag. GitHub refuses the push unless it is a fast-forward, and only the
+maintainer may update `main`. The push deploys the site and the wiki.
+
+```powershell
+gh release edit "v$version" --draft=false
+if ($LASTEXITCODE -ne 0) { throw 'Publishing failed' }
+git push origin "v$version^{commit}:refs/heads/main"
+if ($LASTEXITCODE -ne 0) { throw 'main did not fast-forward to the release' }
+```
 
 When the same tagged run lists an `edvr-linux-installers-` artifact, use the exact
 name from the highest listed attempt and add the verified installers to the
@@ -453,7 +468,8 @@ sent to SignPath.
   signs with the `test-signing` policy and SignPath's self-signed test
   certificate. Its packages are proof of the pipeline and must never be
   released: no machine trusts that certificate.
-- Every other run (pull requests, `main`) does not sign.
+- Every other run (pull requests, release branches, other manual runs) does
+  not sign.
 - Signing needs the `SIGNPATH_API_TOKEN` secret, the API token of SignPath's
   "CI builds" user. It lives in the `signpath` environment, which only `main`,
   `development` and `v*` tags can use, so a workflow on another branch cannot
@@ -464,8 +480,10 @@ sent to SignPath.
 - The `release-signing` policy's origin check compares the run against the
   project's repository URL.
 
-The local `EDVR_SIGN` route above is unchanged. A release is signed by one route
-or the other, never both.
+Releases sign through SignPath. The local `EDUP_SIGN` route above is the
+fallback for when SignPath cannot sign: it signs as CharacterEcho LLC, not the
+SignPath Foundation, so a release is signed by one route or the other, never
+both.
 
 Build every release by the same route. `ed-up-launcher.exe` is the same bytes
 from two builds on one machine, but a CI build and a local build differ, and an
