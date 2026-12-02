@@ -27,14 +27,13 @@ enum class ReissueCaller : uint8_t {
     UiLayerSecond,   // uiLayerSecondIssues: the multiply and the write-back
     SplashDim,       // the splash screen's dim
     FssReveal,       // the FSS reveal fix's replay of the first downsample (fss_reveal_replay.h)
-    DustGain,        // extra normal-space dust issues for the live gain/size settings
     Count
 };
 constexpr size_t kReissueCallers = static_cast<size_t>(ReissueCaller::Count);
 
 inline const char* reissueCallerName(size_t c) {
     static const char* const names[kReissueCallers] = {"screen_motion", "screen_motion_ui", "weapon_motion", "panel_curve", "loader_panel", "quad_split", "flat_ui",
-                                                       "ui_depth", "star_glow", "blend_probe", "crisp_hud", "tonemap", "world_screen", "ui_layer_second", "splash_dim", "fss_reveal", "dust_gain"};
+                                                       "ui_depth", "star_glow", "blend_probe", "crisp_hud", "tonemap", "world_screen", "ui_layer_second", "splash_dim", "fss_reveal"};
     return c < kReissueCallers ? names[c] : "unknown";
 }
 
