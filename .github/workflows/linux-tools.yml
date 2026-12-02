@@ -63,6 +63,7 @@ jobs:
             archive_game_exe.py
             package_native.py
             package_linux_launcher.py
+            gen_launcher_l10n.py
         run: |
           set -uo pipefail
           python --version
