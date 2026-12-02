@@ -1,4 +1,4 @@
-# ED-UP launcher localization (Français).
+# ED-UP launcher localization template.
 # Managed with Crowdin (see crowdin.yml).
 msgid ""
 msgstr ""
@@ -6,6 +6,14 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Language: fr\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"X-Crowdin-Project: ed-up-launcher\n"
+"X-Crowdin-Project-ID: 951323\n"
+"X-Crowdin-Language: fr\n"
+"X-Crowdin-File: /src/installer/l10n/launcher.pot\n"
+"X-Crowdin-File-ID: 8\n"
+"Language-Team: French\n"
+"PO-Revision-Date: 2026-12-02 23:07\n"
 
 msgid "Setup"
 msgstr "Installation"
@@ -347,11 +355,19 @@ msgstr "en cours depuis un autre dossier — pas cette installation"
 msgid "could not check whether it is running — nothing will be installed"
 msgstr "impossible de vérifier s'il tourne — rien ne sera installé"
 
-msgid "ED-UP is installed in this folder, but this launcher has no local release package yet.\r\n\r\nPress Download when Updates shows a release to enable repair and updates, or start the launcher with --payload and the folder of an unpacked ed-up zip."
-msgstr "ED-UP est installé dans ce dossier, mais ce launcher n'a pas encore de paquet local.\r\n\r\nClique sur Télécharger dans Mises à jour pour activer la réparation et les mises à jour, ou lance le launcher avec --payload et le dossier d'un zip ED-UP décompressé."
+msgid "ED-UP is installed in this folder, but this launcher has no local release package yet.\r\n"
+"\r\n"
+"Press Download when Updates shows a release to enable repair and updates, or start the launcher with --payload and the folder of an unpacked ed-up zip."
+msgstr "ED-UP est installé dans ce dossier, mais ce launcher n'a pas encore de paquet local.\r\n"
+"\r\n"
+"Clique sur Télécharger dans Mises à jour pour activer la réparation et les mises à jour, ou lance le launcher avec --payload et le dossier d'un zip ED-UP décompressé."
 
-msgid "There is nothing to install from yet.\r\n\r\nPress Download when Updates shows a release, or start the launcher with --payload and the folder of an unpacked ed-up zip."
-msgstr "Il n'y a encore rien à installer.\r\n\r\nClique sur Télécharger quand Mises à jour affiche une version, ou lance le launcher avec --payload et le dossier d'un zip ED-UP décompressé."
+msgid "There is nothing to install from yet.\r\n"
+"\r\n"
+"Press Download when Updates shows a release, or start the launcher with --payload and the folder of an unpacked ed-up zip."
+msgstr "Il n'y a encore rien à installer.\r\n"
+"\r\n"
+"Clique sur Télécharger quand Mises à jour affiche une version, ou lance le launcher avec --payload et le dossier d'un zip ED-UP décompressé."
 
 msgid "Checking for updates..."
 msgstr "Recherche de mises à jour..."
@@ -576,17 +592,25 @@ msgstr "ED-UP n'a pas pu lire edup_openxr.ini. Répare ED-UP ou corrige le fichi
 msgid "Active OpenXR runtime library is missing. Open SteamVR, Meta Horizon Link, Virtual Desktop, or Pimax Play to restore it."
 msgstr "La bibliothèque du moteur OpenXR actif est introuvable. Ouvre SteamVR, Meta Horizon Link, Virtual Desktop ou Pimax Play pour la restaurer."
 
-msgid "No active OpenXR runtime was found. Elite may fail to start in VR.\n\nLaunch in VR anyway?"
-msgstr "Aucun moteur OpenXR actif n'a été trouvé. Elite risque de ne pas démarrer en RV.\n\nLancer en RV quand même ?"
+msgid "No active OpenXR runtime was found. Elite may fail to start in VR.\n\n"
+"Launch in VR anyway?"
+msgstr "Aucun moteur OpenXR actif n'a été trouvé. Elite risque de ne pas démarrer en RV.\n\n"
+"Lancer en RV quand même ?"
 
-msgid "Your active OpenXR runtime file is missing. Open SteamVR, Meta Horizon Link, Virtual Desktop, or Pimax Play to restore it.\n\nLaunch in VR anyway?"
-msgstr "Le fichier de ton moteur OpenXR actif est introuvable. Ouvre SteamVR, Meta Horizon Link, Virtual Desktop ou Pimax Play pour le restaurer.\n\nLancer en RV quand même ?"
+msgid "Your active OpenXR runtime file is missing. Open SteamVR, Meta Horizon Link, Virtual Desktop, or Pimax Play to restore it.\n\n"
+"Launch in VR anyway?"
+msgstr "Le fichier de ton moteur OpenXR actif est introuvable. Ouvre SteamVR, Meta Horizon Link, Virtual Desktop ou Pimax Play pour le restaurer.\n\n"
+"Lancer en RV quand même ?"
 
-msgid "Your active OpenXR runtime library is missing. Open SteamVR, Meta Horizon Link, Virtual Desktop, or Pimax Play to restore it.\n\nLaunch in VR anyway?"
-msgstr "La bibliothèque de ton moteur OpenXR actif est introuvable. Ouvre SteamVR, Meta Horizon Link, Virtual Desktop ou Pimax Play pour la restaurer.\n\nLancer en RV quand même ?"
+msgid "Your active OpenXR runtime library is missing. Open SteamVR, Meta Horizon Link, Virtual Desktop, or Pimax Play to restore it.\n\n"
+"Launch in VR anyway?"
+msgstr "La bibliothèque de ton moteur OpenXR actif est introuvable. Ouvre SteamVR, Meta Horizon Link, Virtual Desktop ou Pimax Play pour la restaurer.\n\n"
+"Lancer en RV quand même ?"
 
-msgid "edup_openxr.ini could not be read by ED-UP, so Elite will not start in VR. Repair ED-UP or fix the file.\n\nLaunch in VR anyway?"
-msgstr "ED-UP n'a pas pu lire edup_openxr.ini ; Elite ne démarrera donc pas en RV. Répare ED-UP ou corrige le fichier.\n\nLancer en RV quand même ?"
+msgid "edup_openxr.ini could not be read by ED-UP, so Elite will not start in VR. Repair ED-UP or fix the file.\n\n"
+"Launch in VR anyway?"
+msgstr "ED-UP n'a pas pu lire edup_openxr.ini ; Elite ne démarrera donc pas en RV. Répare ED-UP ou corrige le fichier.\n\n"
+"Lancer en RV quand même ?"
 
 #, c-format
 msgid "%s did not respond in time. Live checks are paused until you restart the launcher."
@@ -743,3 +767,4 @@ msgstr "%s est actif sur le système hôte. Cette session Wine/Proton n'a pas pu
 
 msgid "The Wine/Proton OpenXR bridge is configured. Access to its Linux runtime could not be verified."
 msgstr "La passerelle OpenXR de Wine/Proton est configurée. L'accès à son moteur Linux n'a pas pu être vérifié."
+
