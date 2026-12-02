@@ -5495,6 +5495,8 @@ void menuNoteConfigReloaded() {
     if (!s.configured) return;
     std::vector<std::string> changed;
     bool parentsChanged = false;
+    bool keepWroteDotted = false;
+    bool keepWroteDotted2 = false;
     for (int i = 0; i < kRowDefCount; ++i) {
         const MenuRowDef& d = kMenuRows[i];
         RowState& r = g_rows[i];
@@ -5505,12 +5507,18 @@ void menuNoteConfigReloaded() {
         const bool byMenu = (s.menuWroteDotted == dotted) || (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted);
         const bool openxrScaleRow = isOpenxrRenderScaleRow(d);
         if (v != r.value) {
+            if (byMenu) {
+                // Our own write is in flight: config on disk hasn't caught up yet. Keep the optimistic value so it doesn't snap back.
+                if (s.menuWroteDotted == dotted) keepWroteDotted = true;
+                if (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted) keepWroteDotted2 = true;
+                continue;
+            }
             const std::string was = r.value;
             r.value = v;
             if (strcmp(d.section, "fix") == 0 &&
                 (strcmp(d.key, "temporal_aa") == 0 || strcmp(d.key, "xess_frame_generation") == 0))
                 parentsChanged = true;
-            if (!byMenu && openxrScaleRow) {
+            if (openxrScaleRow) {
                 // The list would toast truncated; say what it means here.
                 // A hand edit that touched only another headset's entry
                 // changes nothing for the worn one, and says so rather
@@ -5525,7 +5533,7 @@ void menuNoteConfigReloaded() {
                     snprintf(text, sizeof(text), "OpenXR res.: list changed (after restart)");
                 }
                 changed.push_back(text);
-            } else if (!byMenu) {
+            } else {
                 changed.push_back(std::string(d.label) + ": " + displayValue(d, v) +
                                  (d.applies == 2 ? " (at next launch)" : ""));
             }
@@ -5557,8 +5565,8 @@ void menuNoteConfigReloaded() {
             }
         }
     }
-    s.menuWroteDotted.clear();
-    s.menuWroteDotted2.clear();
+    if (!keepWroteDotted) s.menuWroteDotted.clear();
+    if (!keepWroteDotted2) s.menuWroteDotted2.clear();
     if (parentsChanged) buildPages();
     if (!changed.empty()) s.contentDirty = true;
     if (s.toasts && !s.open) {
