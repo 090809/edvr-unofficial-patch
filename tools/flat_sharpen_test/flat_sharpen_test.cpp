@@ -541,7 +541,8 @@ void panelTable(const std::string& root, const std::string& gen) {
               flatVisualHasRow("visual", "star_glow") && flatVisualHasRow("visual", "cockpit_glass") && flatVisualHasRow("visual", "cockpit_glass_dirt") &&
               flatVisualHasRow("fix", "particle_billboard") && !flatVisualHasRow("fix", "temporal_aa") && flatProfileReadsKey("fix.particle_billboard") &&
               flatProfileReadsKey("visual.cockpit_glass_dirt") && flatVisualHasRow("visual", "cockpit_glass_lights") && flatProfileReadsKey("visual.cockpit_glass_lights") &&
-              flatVisualHasRow("fix", "normal_space_dust_gain") && flatVisualHasRow("fix", "normal_space_dust_offset_copy"),
+              flatVisualHasRow("fix", "normal_space_dust_gain") && flatVisualHasRow("fix", "normal_space_dust_offset_copy") &&
+              flatProfileReadsKey("fix.normal_space_dust_gain") && flatProfileReadsKey("fix.normal_space_dust_offset_copy"),
           "the Visual tab has the Intro movie, the Star glow, the Cockpit glass, its Legacy glass dirt and lights, the Billboards, and the Dust glow/Dust Length rows (the table's order; the tab's is edup.ini's), and the flat gate reads the dirt and lights keys");
     check(!flatPageHasRow("fix", "particle_billboard") && !flatDebugHasRow("fix", "particle_billboard"), "the Billboards row is on the Visual tab only");
     check(!flatPageHasRow("visual", "star_glow") && !flatDebugHasRow("visual", "star_glow") && !flatVisualHasRow("advanced", "flat_cpu_timing"),
