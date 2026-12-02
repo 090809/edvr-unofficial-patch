@@ -17,6 +17,9 @@ struct Row {
 };
 
 const Row kRows[] = {
+    {L"This install only includes flat mode. Turn 3D off in Elite or select FLAT and press Play.", L"Diese Installation enth\u00e4lt nur den Flachmodus. Schalte 3D in Elite aus oder w\u00e4hle FLACH und dr\u00fccke Spielen.", L"Esta instalaci\u00f3n solo incluye el modo plano. Desactiva el 3D en Elite o selecciona PLANO y pulsa Jugar.", L"Cette installation inclut uniquement le mode \u00e9cran. D\u00e9sactive la 3D dans Elite ou s\u00e9lectionne \u00c9CRAN et clique sur Jouer.", L"Esta instala\u00e7\u00e3o inclui apenas o modo plano. Desligue o 3D no Elite ou selecione PLANO e pressione Jogar.", L"\u0412 \u044d\u0442\u043e\u0439 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u0442\u043e\u043b\u044c\u043a\u043e \u0440\u0435\u0436\u0438\u043c \u0431\u0435\u0437 VR. \u041e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 3D \u0432 Elite \u0438\u043b\u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0411\u0415\u0417 VR \u0438 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u0418\u0433\u0440\u0430\u0442\u044c."},
+    {L"FLAT", L"FLACH", L"PLANO", L"\u00c9CRAN", L"PLANO", L"\u0411\u0415\u0417 VR"},
+    {L"Launch Mode", L"Startmodus", L"Modo de inicio", L"Mode de lancement", L"Modo de in\u00edcio", L"\u0420\u0435\u0436\u0438\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0430"},
     {L"Minimize", L"Minimieren", L"Minimizar", L"R\u00e9duire", L"Minimizar", L"\u0421\u0432\u0435\u0440\u043d\u0443\u0442\u044c"},
     {L"Maximize", L"Maximieren", L"Maximizar", L"Agrandir", L"Maximizar", L"\u0420\u0430\u0437\u0432\u0435\u0440\u043d\u0443\u0442\u044c"},
     {L"Restore", L"Wiederherstellen", L"Restaurar", L"Restaurer", L"Restaurar", L"\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c"},

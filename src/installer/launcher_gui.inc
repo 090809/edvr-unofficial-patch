@@ -15,14 +15,15 @@ const wchar_t* installButtonLabel();
 enum : int {
     kIdUpdate = 1080,
     kIdRc = 1081,
-    kIdPlayVr = 1083,
-    kIdPlayFlat = 1084,
+    kIdModeVr = 1083,
+    kIdModeFlat = 1084,
     kIdDirect = 1085,
     kIdCloseAfter = 1086,
     kIdSteamFrontier = 1087,
     kIdVrMode = 1088,
     kIdVrRefresh = 1089,
     kIdThemeToggle = 1090,
+    kIdPlay = 1091,
 };
 
 constexpr UINT_PTR kTimerVrProbe = 2001;
@@ -67,11 +68,17 @@ struct VrProbeController {
     }
 };
 
+struct LaunchModeChoice {
+    std::wstring gameDir;
+    std::string mode;
+};
+
 struct LauncherGui {
     HWND update = nullptr;
     HWND rc = nullptr;
-    HWND playVr = nullptr;
-    HWND playFlat = nullptr;
+    HWND modeVr = nullptr;
+    HWND modeFlat = nullptr;
+    HWND play = nullptr;
     HWND direct = nullptr;           // "Start Elite directly", for Steam / Frontier / Epic installs
     HWND closeAfter = nullptr;       // "Close the launcher once Elite has started", saved in launcher.ini
     HWND steamFrontier = nullptr;    // "Use Frontier account login", for Steam direct launch
@@ -79,6 +86,7 @@ struct LauncherGui {
     HWND vrRefresh = nullptr;        // manual Refresh button in the VR headset readout card
     HWND themeToggle = nullptr;      // bottom-left auto/light/dark theme toggle pill
     RECT vrModeLabelPx{};            // painted "VR 3D mode" label beside vrMode
+    std::vector<LaunchModeChoice> modeChoices;
     std::unique_ptr<LauncherSession> session;
     VrHeadsetReport vrReport;
     std::wstring vrReportGameDir;    // install folder `vrReport` belongs to
@@ -118,8 +126,6 @@ struct LauncherGui {
     UINT         lastLayoutDpi = 0;
     bool         lastAvailable = false;
     bool         lastPlayBanner = false;
-    bool         lastShowVr = false;
-    bool         lastShowFlat = false;
     bool         lastShowDirect = false;
     std::wstring lastUpdateLabel;
     std::wstring lastInstallLabel;
@@ -356,6 +362,50 @@ std::string launcherRememberedMode() {
     return lg.cachedMode;
 }
 
+void launcherUpdateSettingsToggle();
+
+LaunchModeChoice& launcherModeChoice() {
+    const std::wstring& dir = g.survey.game.dir;
+    for (LaunchModeChoice& choice : lg.modeChoices) {
+        if (sameInstallDir(choice.gameDir, dir)) return choice;
+    }
+    lg.modeChoices.push_back({dir, launcherRememberedMode()});
+    return lg.modeChoices.back();
+}
+
+bool launcherModeAvailable(const std::string& mode) {
+    if (!g.haveSurvey) return false;
+    const std::string scope = installedScope(g.survey);
+    return scope.empty() || scope == "both" || scope == mode;
+}
+
+std::string launcherSelectedMode() {
+    return g.haveSurvey ? launcherModeChoice().mode : "vr";
+}
+
+void loadLauncherSettings() {
+    if (!g.haveSurvey) {
+        settingsListSetModel(g.settingsList, nullptr, {});
+        launcherUpdateSettingsToggle();
+        return;
+    }
+    LaunchModeChoice& choice = launcherModeChoice();
+    if (!launcherModeAvailable(choice.mode)) choice.mode = choice.mode == "vr" ? "flat" : "vr";
+    g.settingsEdition = choice.mode;
+    const std::wstring mirrorDir = mirrorDirOfGame(g.survey.game);
+    g.settings.load(g.survey.game.dir, g.settingsEdition, mirrorDir);
+    settingsListSetModel(g.settingsList, &g.settings, mirrorDir);
+    launcherUpdateSettingsToggle();
+}
+
+int launcherButtonWidth(HDC dc, HWND button, int minWidth, int maxWidth) {
+    wchar_t label[128]{};
+    GetWindowTextW(button, label, 128);
+    const int widthPx = ui::textWidth(dc, label, ui::fonts().body) + dp(24);
+    const int width = g.dpi > 0 ? MulDiv(widthPx, 96, static_cast<int>(g.dpi)) : minWidth;
+    return std::clamp(width, minWidth, maxWidth);
+}
+
 // The install Play was last pressed for, as an index into g.installs, else g.installs.size(). A folder
 // that was browsed to is put back in the list while it still holds a game the window would take.
 size_t launcherRememberedInstall() {
@@ -384,6 +434,7 @@ void updateLauncherControls() {
 
     // Install and Repair need the payload; Uninstall works without one (the planner then only keeps more).
     const bool survey = g.haveSurvey;
+    if (survey && !launcherModeAvailable(launcherSelectedMode())) loadLauncherSettings();
     const wchar_t* installLabel = installButtonLabel();
     if (g.install && lg.lastInstallLabel != installLabel) {
         lg.lastInstallLabel = installLabel;
@@ -399,14 +450,20 @@ void updateLauncherControls() {
 
     // Play route and options (shown on Screen::Play).
     lg.playCaption.clear();
-    bool showPair = false, showDirect = false, showSteamFrontier = false, showVrMode = false,
+    bool showDirect = false, showSteamFrontier = false, showVrMode = false,
          playEnabled = false, sharedSteamPrefix = false;
-    bool showVrButton = false, showFlatButton = false;  // within the pair: only the modes this folder has installed
+    const bool hasVr = launcherModeAvailable("vr");
+    const bool hasFlat = launcherModeAvailable("flat");
+    const bool selectedVr = launcherSelectedMode() == "vr";
+    ui::setButtonStyle(lg.modeVr, selectedVr ? ui::ButtonStyle::SegmentActive : ui::ButtonStyle::Segment);
+    ui::setButtonStyle(lg.modeFlat, selectedVr ? ui::ButtonStyle::Segment : ui::ButtonStyle::SegmentActive);
     const wchar_t* directLabel = tr(L"Start Elite directly (no Frontier launcher)");
     if (survey) {
         const LaunchRoute& route = launcherRouteFor(g.survey.game.source, g.survey.game.dir);
         const bool anyGame = g.survey.gameRunningHere || g.survey.gameRunningElsewhere;
-        playEnabled = !lg.session->playing() && !busy && !anyGame && !g.survey.gameRunStateUnknown;
+        playEnabled = (selectedVr ? hasVr : hasFlat) &&
+                      route.kind != RouteKind::None && !lg.session->playing() && !busy &&
+                      !anyGame && !g.survey.gameRunStateUnknown;
         const bool frontierStore = route.kind == RouteKind::Frontier && _wcsicmp(g.survey.game.source.c_str(), L"Frontier launcher") == 0;
         const bool epic = route.kind == RouteKind::Epic;
         showDirect = (route.kind == RouteKind::Steam || frontierStore || epic) && lg.session->directLaunchOffered();
@@ -415,18 +472,9 @@ void updateLauncherControls() {
         showSteamFrontier = route.kind == RouteKind::Steam && directOn;
         directLabel = epic ? tr(L"Skip the Epic launcher") : tr(L"Start Elite directly (no Frontier launcher)");
         if (route.kind != RouteKind::None) {
-            // A button only for a mode this folder has installed: a VR-only install gets no flat button, and the reverse.
-            // An empty scope (no install the survey can name) keeps both, as before.
-            // Every valid route (Frontier, Steam, Epic, direct or store) offers Play VR / Play flat;
-            // non-direct Steam/Epic write StereoscopicMode in Settings.xml before opening the store URI.
-            const std::string scope = installedScope(g.survey);
-            const bool hasVr = scope.empty() || scope == "both" || scope == "vr";
-            const bool hasFlat = scope.empty() || scope == "both" || scope == "flat";
             const bool bothModes = hasVr && hasFlat;
-            showPair = true;
-            showVrButton = hasVr;
-            showFlatButton = hasFlat;
-            showVrMode = !directOn && route.kind != RouteKind::Frontier && hasVr;
+            // Non-direct Steam/Epic launches write StereoscopicMode in Settings.xml.
+            showVrMode = hasVr && selectedVr && !directOn && route.kind != RouteKind::Frontier;
             const bool steamFrontierOn = showSteamFrontier && lg.session->steamFrontierLogin();
             if (route.kind == RouteKind::Frontier || directOn) {
                 lg.playCaption = directOn ? (epic ? tr(L"Signs in to Epic and Frontier, starts Elite itself, and exits once Elite is running.")
@@ -443,14 +491,12 @@ void updateLauncherControls() {
                                      ? tr(L"Sets Elite's 3D mode in Settings.xml, then starts Elite through Steam.")
                                      : tr(L"Sets Elite's 3D mode in Settings.xml, then starts Elite through Epic.");
             }
-            // With a choice, the remembered mode is the primary button; a lone button is the primary one.
-            const bool flat = launcherRememberedMode() == "flat";
-            ui::setButtonStyle(lg.playVr, (bothModes ? !flat : hasVr) ? ui::ButtonStyle::Primary : ui::ButtonStyle::Secondary);
-            ui::setButtonStyle(lg.playFlat, (bothModes ? flat : hasFlat) ? ui::ButtonStyle::Primary : ui::ButtonStyle::Secondary);
         } else {
             lg.playCaption = fromUtf8(route.why);
         }
         if (gameHere || g.survey.gameRunningElsewhere) lg.playCaption = tr(L"Elite is already running.");
+    } else {
+        lg.playCaption = tr(L"Pick an install above first.");
     }
     if (lg.session->playing() || !lg.session->playLine().empty()) lg.playCaption = fromUtf8(lg.session->playLine());
 
@@ -461,12 +507,11 @@ void updateLauncherControls() {
 
     lg.launchBottom = showDirect ? kLaunchBottomWithDirect : kLaunchBottomNoDirect;
 
-    // Re-measure and move controls only when screen, scale, labels or button visibility actually changed,
+    // Re-measure and move controls only when screen, scale, labels or card height actually changed,
     // avoiding repeated GetDC/textWidth/MoveWindow work on every download progress tick (#198).
     const bool needRelayout = lg.layoutDirty || lg.lastLayoutScreen != g.screen || lg.lastLayoutDpi != g.dpi ||
                               lg.lastAvailable != available || lg.lastPlayBanner != lg.playBannerShown ||
-                              lg.lastShowVr != (showPair && showVrButton) ||
-                              lg.lastShowFlat != (showPair && showFlatButton) || lg.lastShowDirect != showDirect ||
+                              lg.lastShowDirect != showDirect ||
                               lg.lastUpdateLabel != updateLabel;
     if (needRelayout) {
         lg.layoutDirty = false;
@@ -474,8 +519,6 @@ void updateLauncherControls() {
         lg.lastLayoutDpi = g.dpi;
         lg.lastAvailable = available;
         lg.lastPlayBanner = lg.playBannerShown;
-        lg.lastShowVr = showPair && showVrButton;
-        lg.lastShowFlat = showPair && showFlatButton;
         lg.lastShowDirect = showDirect;
         lg.lastUpdateLabel = updateLabel;
 
@@ -501,34 +544,14 @@ void updateLauncherControls() {
             moveContentControl(lg.rc, dp(innerRight - rcW), dp(kUpdatesTop + 8), dp(rcW), dp(22), TRUE);
         }
 
-        // Play VR / Play flat buttons sized to localized text so German/Russian labels never clip.
-        int vrW = 126, flatW = 126;
-        if (lg.playVr) {
-            wchar_t lbl[128]{};
-            GetWindowTextW(lg.playVr, lbl, 128);
-            const int px = ui::textWidth(dc, lbl, font) + dp(34);
-            vrW = g.dpi > 0 ? MulDiv(px, 96, static_cast<int>(g.dpi)) : 126;
-            if (vrW < 122) vrW = 122;
-            if (vrW > 180) vrW = 180;
-        }
-        if (lg.playFlat) {
-            wchar_t lbl[128]{};
-            GetWindowTextW(lg.playFlat, lbl, 128);
-            const int px = ui::textWidth(dc, lbl, font) + dp(34);
-            flatW = g.dpi > 0 ? MulDiv(px, 96, static_cast<int>(g.dpi)) : 126;
-            if (flatW < 122) flatW = 122;
-            if (flatW > 190) flatW = 190;
-        }
-        int curX = innerLeft;
-        if (showPair && showVrButton) {
-            moveContentControl(lg.playVr, dp(curX), dp(kLaunchBtnY), dp(vrW), dp(kLaunchBtnH), TRUE);
-            curX += vrW + 10;
-        }
-        if (showPair && showFlatButton) {
-            moveContentControl(lg.playFlat, dp(curX), dp(kLaunchBtnY), dp(flatW), dp(kLaunchBtnH), TRUE);
-            curX += flatW + 10;
-        }
-        lg.playCaptionLeft = (showPair && (showVrButton || showFlatButton)) ? (curX + 6) : innerLeft;
+        const int modeW = std::max(launcherButtonWidth(dc, lg.modeVr, 58, 96),
+                                   launcherButtonWidth(dc, lg.modeFlat, 58, 96));
+        const int playX = innerLeft + 2 * modeW + 18;
+        const int playW = launcherButtonWidth(dc, lg.play, 104, 136);
+        moveContentControl(lg.modeVr, dp(innerLeft), dp(kLaunchBtnY), dp(modeW), dp(kLaunchBtnH), TRUE);
+        moveContentControl(lg.modeFlat, dp(innerLeft + modeW + 4), dp(kLaunchBtnY), dp(modeW), dp(kLaunchBtnH), TRUE);
+        moveContentControl(lg.play, dp(playX), dp(kLaunchBtnY), dp(playW), dp(kLaunchBtnH), TRUE);
+        lg.playCaptionLeft = playX + playW + 18;
 
         // Direct launch checkbox gets the full interior width on its own clean row.
         if (lg.direct)
@@ -545,7 +568,7 @@ void updateLauncherControls() {
             const int comboRight = dp(innerRight);
             const int comboLeft = comboRight - comboW;
             const int comboTop = dp(optY);
-            moveContentControl(lg.vrMode, comboLeft, comboTop, comboW, dp(28), TRUE);
+            moveContentControl(lg.vrMode, comboLeft, comboTop, comboW, dp(28 + 6 * 24), TRUE);
             SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, 0, dp(24));
             SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), dp(20));
             RECT rc{};
@@ -578,9 +601,10 @@ void updateLauncherControls() {
         EnableWindow(lg.vrRefresh, !lg.vrProbingBusyUi);
     }
 
-    ShowWindow(lg.playVr, onPlay && showPair && showVrButton ? SW_SHOW : SW_HIDE);
-    ShowWindow(lg.playFlat, onPlay && showPair && showFlatButton ? SW_SHOW : SW_HIDE);
-    for (HWND button : {lg.playVr, lg.playFlat}) EnableWindow(button, playEnabled);
+    for (HWND control : {lg.modeVr, lg.modeFlat, lg.play}) ShowWindow(control, onPlay ? SW_SHOW : SW_HIDE);
+    EnableWindow(lg.modeVr, hasVr && !busy);
+    EnableWindow(lg.modeFlat, hasFlat && !busy);
+    EnableWindow(lg.play, playEnabled);
 
     ShowWindow(lg.direct, onPlay && showDirect ? SW_SHOW : SW_HIDE);
     EnableWindow(lg.direct, !lg.session->playing() && !busy);
@@ -634,7 +658,7 @@ void layoutLauncherControls() {
     if (!lg.update) return;
     // These are not in `places`, so a change of scale does not reach their font on its own.
     for (HWND control :
-         {lg.update, lg.rc, lg.playVr, lg.playFlat, lg.direct, lg.closeAfter, lg.steamFrontier, lg.vrMode})
+         {lg.update, lg.rc, lg.modeVr, lg.modeFlat, lg.play, lg.direct, lg.closeAfter, lg.steamFrontier, lg.vrMode})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().body), TRUE);
     for (HWND control : {lg.vrRefresh, lg.themeToggle})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().caption), TRUE);
@@ -889,7 +913,7 @@ void paintLauncherPlay(HDC dc) {
 
     RECT launchHead{dp(kMargin + kCardPad), dp(kLaunchTop + 10), dp(g.layoutWidth - kMargin - kCardPad),
                     dp(kLaunchTop + 28)};
-    ui::drawText(dc, tr(L"Launch"), launchHead, f.heading, t.text, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    ui::drawText(dc, tr(L"Launch Mode"), launchHead, f.heading, t.text, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     RECT divider{dp(kMargin + kCardPad), dp(kLaunchDividerY), dp(g.layoutWidth - kMargin - kCardPad),
                  dp(kLaunchDividerY) + 1};
@@ -995,12 +1019,11 @@ void applyLauncherLanguage(const std::string& code) {
     setControlText(kIdRepair, L"Repair");
     setControlText(kIdUninstall, L"Uninstall");
     setControlText(kIdCollectLogs, L"Save logs");
-    setControlText(kIdSettingsVr, L"VR");
-    setControlText(kIdSettingsFlat, L"Flat");
     setControlText(kIdUpdate, L"Download & install");
     setControlText(kIdRc, L"Include release candidates");
-    setControlText(kIdPlayVr, L"Play VR");
-    setControlText(kIdPlayFlat, L"Play flat");
+    setControlText(kIdModeVr, L"VR");
+    setControlText(kIdModeFlat, L"FLAT");
+    setControlText(kIdPlay, L"Play");
     setControlText(kIdDirect, L"Start Elite directly (no Frontier launcher)");
     setControlText(kIdCloseAfter, L"Close the launcher once Elite has started");
     setControlText(kIdSteamFrontier, L"Use Frontier account login");
@@ -1071,8 +1094,9 @@ void createLauncherControls(HWND window) {
     const ui::Fonts& f = ui::fonts();
     lg.update = ui::makeButton(window, L"Download & install", kIdUpdate, ui::ButtonStyle::Primary, f.body);
     lg.rc = ui::makeCheckbox(window, L"Include release candidates", kIdRc, false, f.body);
-    lg.playVr = ui::makeButton(window, L"Play VR", kIdPlayVr, ui::ButtonStyle::Primary, f.body);
-    lg.playFlat = ui::makeButton(window, L"Play flat", kIdPlayFlat, ui::ButtonStyle::Secondary, f.body);
+    lg.modeVr = ui::makeButton(window, L"VR", kIdModeVr, ui::ButtonStyle::SegmentActive, f.body);
+    lg.modeFlat = ui::makeButton(window, L"FLAT", kIdModeFlat, ui::ButtonStyle::Segment, f.body);
+    lg.play = ui::makeButton(window, L"Play", kIdPlay, ui::ButtonStyle::Primary, f.body);
     lg.direct = ui::makeCheckbox(window, L"Start Elite directly (no Frontier launcher)", kIdDirect, false, f.body);
     lg.closeAfter = ui::makeCheckbox(window, L"Close the launcher once Elite has started", kIdCloseAfter, false, f.body);
     lg.steamFrontier = ui::makeCheckbox(window, L"Use Frontier account login", kIdSteamFrontier, false, f.body);
@@ -1083,7 +1107,7 @@ void createLauncherControls(HWND window) {
                                     ui::ButtonStyle::ThemeToggle, f.caption);
     syncThemeToggleLabel();
     for (HWND control :
-         {lg.update, lg.rc, lg.playVr, lg.playFlat, lg.direct, lg.closeAfter, lg.steamFrontier, lg.vrMode, lg.vrRefresh})
+         {lg.update, lg.rc, lg.modeVr, lg.modeFlat, lg.play, lg.direct, lg.closeAfter, lg.steamFrontier, lg.vrMode, lg.vrRefresh})
         ShowWindow(control, SW_HIDE);
 }
 
@@ -1252,6 +1276,16 @@ bool launcherCommand(int id, int code) {
     }
     if (code != BN_CLICKED) return false;
     switch (id) {
+        case kIdModeVr:
+        case kIdModeFlat: {
+            const std::string mode = id == kIdModeVr ? "vr" : "flat";
+            if (launcherBusy() || !launcherModeAvailable(mode) || launcherSelectedMode() == mode) return true;
+            launcherModeChoice().mode = mode;
+            loadLauncherSettings();
+            updateLauncherControls();
+            InvalidateRect(g.window, nullptr, FALSE);
+            return true;
+        }
         case kIdUpdate:
             lg.session->beginUpdate();
             return true;
@@ -1295,10 +1329,7 @@ bool launcherCommand(int id, int code) {
                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
             });
             if (epic && lg.session->directLaunch() != was) {
-                const std::string scope = installedScope(g.survey);
-                bool vr = launcherRememberedMode() != "flat";
-                if (scope == "flat") vr = false;
-                if (scope == "vr") vr = true;
+                const bool vr = launcherSelectedMode() == "vr";
                 std::string error;
                 if (!lg.session->standInForEdLaunch(g.survey.game.dir, lg.session->directLaunch(), vr, &error)) {
                     // A failed turn-on can already have written the stand-in (the mode file failed after it).
@@ -1325,14 +1356,13 @@ bool launcherCommand(int id, int code) {
             updateLauncherControls();
             return true;
         }
-        case kIdPlayVr:
-        case kIdPlayFlat: {
-            if (!g.haveSurvey) return true;
+        case kIdPlay: {
+            if (!g.haveSurvey || !IsWindowEnabled(lg.play)) return true;
             if (launcherCheckEdhmInterference(true) || launcherBusy()) {
                 // Antivirus recovery (synchronous or elevated) ran or is still running; do not launch Elite until it finishes.
                 return true;
             }
-            const bool vr = id != kIdPlayFlat;
+            const bool vr = launcherSelectedMode() == "vr";
             if (vr && !isElevatedForPlay() && lg.vrMode && IsWindowVisible(lg.vrMode)) {
                 // Seed from an existing 3..6 value in Settings.xml before treating the user as
                 // unset; NotSet is reserved for a new VR user who has never chosen one yet.
@@ -1457,7 +1487,7 @@ void launcherApplyElevated(const AppArgs& args, const Plan& plan) {
             setReport(shown + "\r\n----\r\n" + outcomeReport(result.outcome));
         }
         g.survey = surveyTarget(g.survey.game, mirrorDirOfGame(g.survey.game));
-        loadSettings(g.settingsEdition);
+        loadLauncherSettings();
         showSurvey();
     });
 }
@@ -1703,7 +1733,7 @@ void launcherApplyEdhmPlan(bool wantOn, bool isFallbackRestore, bool revertOnBlo
                 }
             }
             g.survey = surveyTarget(g.survey.game, mirrorDirOfGame(g.survey.game));
-            loadSettings(g.settingsEdition);
+            loadLauncherSettings();
             showSurvey();
         });
         return;
@@ -1731,7 +1761,7 @@ void launcherApplyEdhmPlan(bool wantOn, bool isFallbackRestore, bool revertOnBlo
         launcherVerifyEdhmAfterEnable();
     }
     g.survey = surveyTarget(g.survey.game, mirrorDir);
-    loadSettings(g.settingsEdition);
+    loadLauncherSettings();
     showSurvey();
 }
 
