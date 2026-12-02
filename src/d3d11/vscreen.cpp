@@ -1854,9 +1854,21 @@ uint32_t drawGateHolders(State* s) {
     return m;
 }
 
+// Normal-space dust appearance (live [fix] keys), sampled once a frame / on config refresh,
+// not per draw. Gain adds round(gain)-1 extra additive copies; offset copy adds one small
+// viewport-offset copy (a one-pixel offset, not a size change).
+static float g_normalSpaceDustGain = 1.0f;
+static float g_normalSpaceDustOffsetCopy = 0.0f;
+static void sampleNormalSpaceDustAppearance() {
+    Config& cfg = Config::get();
+    g_normalSpaceDustGain = cfg.getFloat("fix.normal_space_dust_gain", 1.0f);
+    g_normalSpaceDustOffsetCopy = cfg.getFloat("fix.normal_space_dust_offset_copy", 0.0f);
+}
+
 // The gate's sample, at the two places it is taken: the gate is open while any term holds it, and the set that holds it is logged when it changes
 // (draw_gate_holders.h). The first sample logs too.
 void drawGateSample(State* s) {
+    sampleNormalSpaceDustAppearance();
     static uint32_t last = 0;
     static bool logged = false;
     const uint32_t m = drawGateHolders(s);
@@ -4666,6 +4678,10 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
     // Set below, before the game's own issue, when the surface strip drew the intro movie's or the splash's composite in the place of the game's
     // flat quad (intro_curve.h, panel_curve.h panelCurveSurfaceDraw): the game's own draw is then not issued a second time.
     bool stripIssued = false;
+    // Set once the normal-space dust family has been taken into the layer.
+    // Read by observedDraw below; it changes no verdict and only adds the
+    // opt-in gain/offset-copy copies after the game's own draw.
+    bool normalDustLayered = false;
     // The game's own draw, and only it: the class says which kind of altered draw it is
     // (gpu_census.h), so the thunk's real-draw call can be timed as that section. Every
     // other issue through `draw` below passes None and is timed by its own section.
@@ -4673,6 +4689,28 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
         if (owner && uiLayerIssueBlocked()) { objectProbeCandidateDrawIssued(self,false); return false; }
         if (stripIssued) { objectProbeCandidateDrawIssued(self,false); return true; }   // the strip was issued in its place
         const bool issued = draw(altered);
+        if (issued && normalDustLayered && kind == 'N') {
+            const int extra = g_normalSpaceDustGain > 1.0f
+                ? static_cast<int>(std::lround(g_normalSpaceDustGain)) - 1 : 0;
+            for (int i = 0; i < extra; ++i)
+                reissueDrawInstanced<ReissueCaller::DustGain>(
+                    self, count, instances, args.base, args.startInstance);
+            if (g_normalSpaceDustOffsetCopy > 0.0f) {
+                UINT vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+                D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+                self->RSGetViewports(&vpCount, vps);
+                D3D11_VIEWPORT shifted[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+                for (UINT i = 0; i < vpCount; ++i) {
+                    shifted[i] = vps[i];
+                    shifted[i].TopLeftX += g_normalSpaceDustOffsetCopy * 2.0f;
+                    shifted[i].TopLeftY += g_normalSpaceDustOffsetCopy;
+                }
+                self->RSSetViewports(vpCount, shifted);
+                reissueDrawInstanced<ReissueCaller::DustGain>(
+                    self, count, instances, args.base, args.startInstance);
+                self->RSSetViewports(vpCount, vps);
+            }
+        }
         objectProbeCandidateDrawIssued(self,issued); // observe effective issue state before any bracket restores
         if (seedOutcome.on) seedOutcome.original = seedOutcome.original || issued;
         return issued;
@@ -4698,6 +4736,7 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
         if (uiFamily != UiLayerFamily::kNone) {
             uiLayer = uiLayerDecide(self, static_cast<int>(uiFamily), uiLayerVerdictForwards(v),
                                     g_state->curveThisDraw);
+            normalDustLayered = uiLayer && uiFamily == UiLayerFamily::kNormalSpaceDust;
             // The VR world route does not TAKE the 2D screen's composite: the game's draw is issued as it always
             // was and re-issued into the layer right after it (worldScreenReissue below).
             worldReissue.on = uiLayerWorldReissuePending();
