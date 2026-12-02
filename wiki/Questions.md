@@ -44,7 +44,7 @@ Yes. Switch to Desktop Mode and use the Linux launcher. Try **DittoSR** on the F
 ### Which file do I download? Where did `edvr-installer.exe` go?
 
 - **Windows:** Download **only** `ed-up-launcher.exe` from the [download page](https://characterecho-sean.github.io/ed-unofficial-patch/) or the [latest release](https://github.com/characterecho-sean/ed-unofficial-patch/releases/latest). Ignore the component `.zip` files (`ed-up-core-*.zip`, `ed-up-dlss-*.zip`, `ed-up-fsr4-*.zip`, `ed-up-xess-*.zip`), `.json`, and `.sig` files — the launcher fetches and verifies only the packages your machine needs and self-updates automatically.
-- **Linux and Steam Deck:** Download `ed-up-launcher-linux-<version>.zip`, unzip it, and run `./ed-up-launcher.sh` as your normal user (without `sudo`). Launch Odyssey once beforehand so the Wine/Proton prefix exists.
+- **Linux and Steam Deck:** Download `ed-up-launcher-linux-<version>.deb` (Debian/Ubuntu), `ed-up-launcher-linux-<version>.flatpak` (Flatpak), or the portable `ed-up-launcher-linux-<version>.zip` (unzip and launch **ED-UP Launcher** or `./ed-up-launcher.sh` as your normal user, without `sudo`). Launch Odyssey once beforehand so the Wine/Proton prefix exists. [Install on Linux](Install-on-Linux.md).
 - **VR and flat are one install:** Pick **VR and flat** unless you only play one mode. There are no longer separate VR and flat downloads.
 
 ### Windows Defender, Chrome, or SmartScreen flagged it as a virus
@@ -52,13 +52,13 @@ Yes. Switch to Desktop Mode and use the Linux launcher. Try **DittoSR** on the F
 A graphics DLL sitting beside a game often triggers antivirus heuristics.
 
 - Releases from **v0.22.3** onward are Authenticode-signed by **CharacterEcho LLC**. If SmartScreen still warns, click **More info**, then **Run anyway** (you can verify the file against `SHA256SUMS` on the release page).
-- If Defender silently quarantined `d3d11.dll` (the launcher says installed, but F8 does nothing), open **Windows Security -> Virus & threat protection -> Protection history**, allow the file, add an exclusion if needed, and press **Repair** in the ED-UP launcher.
+- If Defender silently quarantined `d3d11.dll` (the launcher says installed, but F8 does nothing), open **Windows Security -> Virus & threat protection -> Protection history**, expand the item and choose **Restore** (or **Allow on device**), add an exclusion under **Virus & threat protection settings -> Manage settings -> Exclusions** if needed, and press **Repair** in the ED-UP launcher.
 
 ### The launcher says it is running with administrator rights when I started it normally
 
 Do not tick "Run as administrator" on `ed-up-launcher.exe`. If the message still appears when launched normally:
 
-1. **Windows UAC is set to "Never notify":** On an Administrator account, turning UAC all the way off makes Windows silently launch every app elevated. Raise the UAC slider at least one step above "Never notify" (and update to **v0.23.0+**, which also improves handling when UAC is disabled).
+1. **UAC disabled or launcher started from an elevated process:** Update to **v0.23.0+** first — it checks for an explicitly elevated token rather than a UAC-disabled administrator desktop, so disabling UAC no longer blocks Play. If you still see the warning (or are on an older release), check that neither `ed-up-launcher.exe` nor the parent app or terminal that launched it is running as administrator, and keep the UAC slider above "Never notify" on older builds.
 2. **Elite is inside `C:\Program Files (x86)\`:** Windows requires elevation to write there. Moving your Steam library to another folder or drive avoids permission prompts.
 
 ### The Install button is disabled, or the update download failed
@@ -94,7 +94,7 @@ On Windows the launcher lists each copy; pick the one you want. On Linux, when b
 
 1. Close Elite and end any leftover `EliteDangerous64.exe` in Task Manager.
 2. Open the **Epic Games Launcher**, sign in, and **leave it open**.
-3. Open ED-UP normally (not as administrator) and confirm it selected your **Epic** `Products\elite-dangerous-odyssey-64` folder.
+3. Open ED-UP normally (not as administrator) and confirm it selected your **Epic** Odyssey folder (an Epic copy can use any folder name — the launcher reads Epic's own install record).
 4. Click **Repair** if Epic recently verified files, with **VR and flat** selected.
 5. Start Elite from the Epic window first and press **F8** to confirm ED-UP loaded. Once confirmed, ED-UP's **Play** button works while Epic stays open.
 
@@ -150,6 +150,7 @@ Check these in order:
 | **F8** | Open or close the ED-UP menu (`Tab` / `Shift+Tab` switches pages; arrow keys and `Enter` change rows) |
 | **Shift+F8** | Recenter the 3D menu panel in VR |
 | **F7** | Live anti-aliasing On/Off comparison (does not write to disk) |
+| **F5** | Show or hide the performance monitor panel on flat (`hotkey.monitor_panel`) |
 | **Pause** | Dump camera history right after a transition flash for bug reports |
 | **NumLock** | Write a short 1-second shader/state report into the log when reporting shimmer or flicker |
 
@@ -237,7 +238,7 @@ Check these causes in order:
 3. **Steam overriding `Settings.xml`:** In **Steam -> Elite Dangerous -> Properties -> General**, ensure **Selected Launch Option** is not locked to the desktop option (`/novr`). In the ED-UP launcher, pick your **VR 3D mode** (`HMD (Headphones)`) and consider ticking **Start Elite directly (no Frontier launcher)** so `/vr` is passed directly.
    - Do **not** set `Settings.xml` to read-only to work around this: `/novr` still overrides it in memory, and the launcher intentionally refuses to edit a read-only `Settings.xml` on non-direct launches.
 4. **Crash guard tripped:** If Elite froze or was force-closed within the first few seconds of the previous launch, ED-UP disables hooks for one launch as a safety fallback, which opens flat. Launch once more and check the underlying crash.
-5. **OpenKneeboard launch order:** Start OpenKneeboard **after** Elite has launched; starting it before can cause a black headset screen and a tiny desktop window.
+5. **OpenKneeboard launch order:** If you use OpenKneeboard on VDXR or Oculus and hit a black headset screen with a tiny desktop window, try starting OpenKneeboard **after** Elite has launched.
 
 ### Headset-specific tips
 
@@ -246,17 +247,16 @@ Check these causes in order:
 - **Pimax canted headsets (8K X, 5K, etc.):** Turn **Enable Parallel Projection** off in Pimax Play (with PimaxXR) to cut GPU time by roughly 30%. *(If a headset like Dream Air shows severe IPD/double vision, turn Parallel Projection on.)* Keep **Pimax Motion Smoothing** and **Pimax NIS** off.
 - **SteamVR quirks:**
   - Disable **Steam Overlay** for Elite if opening it freezes the headset or causes a crash on exit.
-  - To stop the SteamVR "Resume Game" dashboard popping up, set `enableDashboard` and `startDashboardFromAppLaunch` to `false` in `SteamVR/resources/settings/default.vrsettings`.
-  - If SteamVR Beta breaks Desktop+ or hurts FPS (SteamVR Beta bumped default render scale to 150%), revert to stable SteamVR or check your per-app resolution slider.
-- **Steam Frame:** Keep line-of-sight to the wireless dongle (enable Multi-link if available), and turn off Steam Frame eye tracking if you see screen tears.
+  - To stop the SteamVR "Resume Game" dashboard popping up, close SteamVR and set `enableDashboard` (under `"dashboard"`) and `startDashboardFromAppLaunch` (under `"SteamVR"`) to `false` in `Steam/config/steamvr.vrsettings` (players have also edited `SteamVR/resources/settings/default.vrsettings`, though SteamVR updates can overwrite that file).
+  - If SteamVR Beta breaks Desktop+ or hurts FPS (SteamVR Beta 2.19+ raised the default render scale for streamed headsets to 150%), revert to stable SteamVR or check your per-app resolution slider.
+- **Steam Frame:** Keep line-of-sight to the wireless dongle; if you see screen tears or stream hitches, try disabling eye-tracked foveated streaming or toggling Multi-link in Steam Link settings.
 
 ### Does the desktop mirror window hurt VR performance?
 
 No. ED-UP's **Mirror window** (`F8 -> Mirror window`) copies an already-rendered eye at negligible cost and prevents Elite from rendering its own separate desktop view, so old `DisplaySettings.xml` tweaks are unnecessary.
 
-- For streaming or recording without hex/fish-eye distortion, capture the desktop mirror window and set its aspect crop to `16:9` in `F8 -> Mirror window`.
-- If **Steam Input virtual menus** do not appear on the mirror, set the mirror window mode to `game`.
-- Turning the mirror window off hides the F8 menu on your desktop monitor.
+- For streaming or recording without hex/fish-eye distortion, capture the desktop mirror window and set **Shape** (`desktop_window_aspect`) to `16:9` in `F8 -> Mirror window`.
+- If **Steam Input virtual menus** do not appear on the mirror, set **Image** (`desktop_window`) to **Game** (`game`).
 
 ---
 
@@ -268,15 +268,15 @@ This is almost always **VRAM overflow** (Windows paging GPU memory over PCIe int
 
 - Elite allocates up to **85% of total card VRAM** without checking what Windows and your VR runtime leave free; ED-UP's swapchains, UI layer, and DLSS add roughly 2 to 3.5 GB on top.
 - **Fixes:**
-  1. **Update to v0.23.0+:** Includes automatic VRAM budget protection (`advanced.game_vram = auto`), which reserves headroom for ED-UP and calibrates over your first few **5+ minute** sessions (`%LOCALAPPDATA%\EDUP\game_vram.txt`). *(Short sessions under 5 minutes will not write the learned reserve yet. If you override `game_vram` manually in `edup.ini`, never set it below `4096` MB or Elite drops geometry and textures to very low detail.)*
-  2. **Check VRAM live:** Open **F8 -> Monitor**. If VRAM sits at 95 to 100% of budget, lower per-eye resolution (OpenXR or SteamVR), lower **HMD Image Quality** (`0.5` to `0.75`), keep **UI quality** at `100%`, leave **HUD Anti-Aliasing** off, and drop **Texture Quality** to High or Medium.
-  3. **Windows 11 HAGS:** If multi-second head-locked freezes persist on Windows 11 with NVIDIA and SteamVR, turn **Hardware-accelerated GPU scheduling** off (*Windows Settings -> System -> Display -> Graphics -> Change default graphics settings*) and reboot.
+  1. **Update to v0.23.0+:** Includes automatic VRAM budget protection (`advanced.game_vram = auto`), which reserves headroom for ED-UP and calibrates over your first few **5+ minute** sessions (`%LOCALAPPDATA%\EDUP\game_vram.txt`). *(Short sessions under 5 minutes will not write the learned reserve yet. `auto` never goes below `4096` MB; a manual `game_vram` number in `edup.ini` can be set down to `256` MB, though we suggest at least `4096` MB so Elite does not drop geometry and textures to very low detail.)*
+  2. **Check VRAM live:** Open **F8 -> Monitor** (VR) or press **F5** (flat). If VRAM sits at 95 to 100% of budget, lower per-eye resolution (OpenXR or SteamVR), lower **HMD Image Quality** (`0.5` to `0.75`), keep **UI quality** at `100%`, leave **HUD Anti-Aliasing** off, and drop **Texture Quality** to High or Medium.
+  3. **Windows 11 HAGS:** If multi-second head-locked freezes persist on Windows 11 with NVIDIA and SteamVR, turn **Hardware-accelerated GPU scheduling** off (*Windows Settings -> System -> Display -> Graphics -> Change default graphics settings* or *Advanced graphics settings*) and reboot.
 
 ### Why is FPS low in stations and settlements when Task Manager shows 20 to 35% CPU and under 100% GPU?
 
 You are **CPU-bound**. Elite runs on a single Direct3D 11 render thread with minimal occlusion culling in stations and settlements (often 26,000+ draw calls per frame, doubled in VR), and ED-UP computes per-object motion vectors on that thread so moving NPCs and ships do not smear. Windows moves that thread across cores, so Task Manager's total CPU percentage looks low even when the render thread is saturated.
 
-Check **F8 -> Monitor**: if GPU load is well below 99 to 100% while FPS is below target, lowering resolution will not raise FPS. What helps today:
+Check **F8 -> Monitor** (VR) or press **F5** (flat): if GPU load is well below 99 to 100% while FPS is below target, lowering resolution will not raise FPS. What helps today:
 
 - Keep **Optimized stations** on (`F8 -> Performance`).
 - Lower **Spot Shadow Quality** to Low or Medium (significant CPU relief with minimal visual change).
@@ -298,7 +298,7 @@ Check the four most frequent causes seen in logs:
 
 1. **Windows page file (virtual memory) capped too low — especially in v0.23.0 with FSR 4.1:** Because v0.23.0 keeps Elite inside available VRAM, more assets live in system RAM. A manually capped page file (such as 4 GB) triggers `E_OUTOFMEMORY` crashes. Go to **Windows Settings -> System -> About -> Advanced system settings -> Performance Settings -> Advanced -> Virtual memory -> Change**, set `C:` to **System managed size**, click **Set**, click **OK**, and **reboot**.
 2. **GPU overclock or undervolt:** ED-UP drives the GPU harder (including during startup) and can expose borderline overclocks (`DXGI_ERROR_DEVICE_REMOVED`) that pass in other games. Drop core/memory clocks by 25 to 50 MHz or test at stock.
-3. **AMD Adrenalin overlay or per-game profiles:** Can cause 110 C hotspots, alt-tab crashes, or confused VR/flat profiles. Disable **AMD Adrenalin Overlay** and use one **Global** profile.
+3. **AMD Adrenalin overlay or per-game profiles:** Can cause alt-tab crashes or conflicting VR/flat profiles. Disable **AMD Adrenalin Overlay** and use one **Global** profile.
 4. **ReShade (`dxgi.dll`) or 1 to 2 second launch crash:** Remove `dxgi.dll` to test, update to the latest ED-UP, and if a crash persists right after launch see [the technical troubleshooting notes](https://github.com/characterecho-sean/ed-unofficial-patch/blob/main/docs/troubleshooting.md#if-the-game-dies-a-second-or-two-after-launch) (`context_hook_mode = shared` or `live`).
 
 ---
@@ -345,17 +345,17 @@ No. On-foot VR uses keyboard/mouse or a gamepad, and is intentionally a seated e
 ### AMD FSR 4.1 does not engage or falls back to FSR 3
 
 - **Windows:** Requires **v0.23.0+** and an **RX 7000 or 9000** GPU. Use one **Global** profile in AMD Adrenalin rather than per-game profiles.
-- **Linux / Proton:**
-  1. Use **`GE-Proton11-12` or newer** (stock Proton 11 often fails to initialize FSR 4).
-  2. Set Steam Launch Options to `PROTON_FSR4_UPGRADE=1 %command%` (add `PROTON_FSR4_INDICATOR=1` to confirm which mode is active).
+- **Linux / Proton:** The launch option depends on which Proton build you use (stock stable Proton 11 builds such as `11.0-2` often fail to initialize FSR 4):
+  1. **Proton Experimental or Proton-CachyOS** (which already carry AMD's `amdxcffx64.dll` driver file): set Steam Launch Options to `FSR4_UPGRADE=1 %command%`. This is required on **Radeon integrated graphics (RDNA 3.5)**, which AMD does not officially support for FSR 4 (discrete RX 7000/9000 GPUs usually auto-enable it on Proton Experimental, and `FSR4_UPGRADE=1` forces it).
+  2. **GE-Proton (`GE-Proton11-12` or newer):** set Steam Launch Options to `PROTON_FSR4_UPGRADE=1 %command%` (GE-Proton's opt-in downloader fetches `amdxcffx64.dll` and passes `FSR4_UPGRADE=1` through to Wine; add `PROTON_FSR4_INDICATOR=1` to show the FSR watermark on GE-Proton or Proton-CachyOS).
   3. Keep display resolution at your monitor's native size and Supersampling at `0.65` to `0.75`.
-  4. Older RDNA 2 / RDNA 3 / 780M GPUs need INT8 FSR 4 support; if FSR 4 smears or falls back, use **FSR 3.1** or **DittoSR**.
+  4. Older RDNA 2 / RDNA 3 / RDNA 3.5 GPUs rely on unofficial INT8 FSR 4 paths (for example GE-Proton's `FSR4_MODEL=int8` or `int8_rdna2` in newer builds); if FSR 4 smears or falls back, use **FSR 3.1** or **DittoSR**.
 
 ### Linux, hybrid GPUs, and Proton issues
 
 - **Hybrid GPU laptop (Intel iGPU + NVIDIA dGPU) — DLSS missing:** Launch with `prime-run` or `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia` (or set `DXVK_FILTER_DEVICE_NAME`).
 - **Black HUD ghosting under FSR on Linux:** Switch from Proton 9 to **Proton Experimental** or a recent **GE-Proton**.
-- **Epic on Linux (Heroic, Lutris, Legendary):** Run `./ed-up-launcher.sh --store epic` after running Odyssey once through that launcher. [Install on Linux](Install-on-Linux.md).
+- **Epic on Linux (Heroic, Lutris, Legendary):** Launch Odyssey once through that launcher, then open **ED-UP Launcher** and choose **Epic** (or run `./ed-up-launcher.sh --store epic` from the portable ZIP). [Install on Linux](Install-on-Linux.md#epic-on-linux).
 
 ---
 
@@ -364,14 +364,14 @@ No. On-foot VR uses keyboard/mouse or a gamepad, and is intentionally a seated e
 | Tool or mod | Compatibility | Notes |
 | --- | --- | --- |
 | **EDHM** | Works (chained) | Both use `d3d11.dll`. Install EDHM first, then run ED-UP or press **Repair** so ED-UP renames EDHM to `d3d11_edhm.dll` and chains it via `real_dll`. Check that `edup-flat.ini` does not have `real_dll = none`. After uninstalling EDHM, press **Repair** in ED-UP (EDHM's uninstaller deletes `d3d11.dll`). If standard 3Dmigoto breaks FSR 3/4 or crashes on Linux, enable the optional **EDHM 2DMigoto** runtime under **Settings -> EDHM compatibility** in the launcher ([The launcher](The-launcher.md#experimental-edhm-2dmigoto-runtime)). See [Other mods](Other-mods.md). |
-| **ReShade (`dxgi.dll`)** | Unreliable on flat | Can cause startup crashes ("two beeps and exit"), hard freezes (especially with EDHM or Linux), or block F8. Remove `dxgi.dll` first when troubleshooting. |
+| **ReShade (`dxgi.dll`)** | Works (may conflict) | Runs alongside ED-UP with no `edup.ini` line needed, but some presets and setups (especially on flat with EDHM or Linux) have caused startup crashes, freezes, or F8 not opening. Remove or rename `dxgi.dll` first when troubleshooting. See [Other mods](Other-mods.md#reshade). |
 | **OpenComposite** | Remove | Conflicts with ED-UP's built-in OpenXR runtime. |
 | **vrperfkit / OptiScaler / Lossless Scaling** | Remove | Redundant, suppressed, or causes crashes and black-screen hangs. |
 | **OpenXR Toolkit** | Usually unneeded | Foveated rendering yields little gain in CPU-bound stations (FOV cropping works). Disable or remove it if VR fails to launch. |
 | **OFXR-Bridge / VectorXR (VR Frame Gen)** | Works | Use the `djules75` OFXR-Bridge fork and set optic flow resolution to `100%` to avoid skybox/star ghosting; FSR pairs cleaner than DLSS with OFXR. QuadViews is not supported in DX11. |
-| **RTSS / MSI Afterburner** | Overlay conflict | Often fails to hook. Use ED-UP's **F8 -> Monitor / Frame-rate readout**, or `fpsVR` in VR. |
-| **AMD Adrenalin / Steam Overlays** | Disable if crashing | Adrenalin overlay can trigger alt-tab/hotspot crashes; Steam overlay can freeze headsets or crash on exit. |
-| **OpenKneeboard / Desktop+ / MFD plugins** | Works | Start **OpenKneeboard** *after* Elite (VDXR/Oculus). Use stable SteamVR for **Desktop+**. Re-enable MFD plugins in `F8 -> Plugins` after updating ED-UP; `edcopilot-mfd` requires EDCoPilot's backend voice service running. |
+| **RTSS / MSI Afterburner** | Overlay conflict | Often fails to hook or conflicts with proxy DLLs. Use ED-UP's **F8 -> Monitor** / **Frame-rate readout** (VR), **F5** monitor panel (flat), or `fpsVR` in VR (or try Microsoft Detours API hooking in RTSS Setup / disable the OSD for Elite). |
+| **AMD Adrenalin / Steam Overlays** | Disable if crashing | Adrenalin overlay can trigger alt-tab crashes; Steam overlay can freeze headsets or crash on exit. |
+| **OpenKneeboard / Desktop+ / MFD plugins** | Works | If **OpenKneeboard** causes a black headset screen on VDXR/Oculus, start it *after* Elite. Use stable SteamVR for **Desktop+**. Re-enable MFD plugins in `F8 -> Plugins` after updating ED-UP; `edcopilot-mfd` requires **EDCoPilot** and **EDCoPTER** running alongside `edvr-mfd`. |
 
 ---
 
