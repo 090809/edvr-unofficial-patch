@@ -5500,11 +5500,15 @@ void menuNoteConfigReloaded() {
     for (int i = 0; i < kRowDefCount; ++i) {
         const MenuRowDef& d = kMenuRows[i];
         RowState& r = g_rows[i];
-        // A row with a held edit shows the value of its last step, which the file does not hold yet: the reload of an earlier write must not put it back.
-        if (g_held.pending() && g_held.def() == i) continue;
-        const std::string v = rowValue(d);
         const std::string dotted = dottedOf(d);
         const bool byMenu = (s.menuWroteDotted == dotted) || (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted);
+        // A row with a held edit shows the value of its last step, which the file does not hold yet: the reload of an earlier write must not put it back.
+        if (g_held.pending() && g_held.def() == i) {
+            if (s.menuWroteDotted == dotted) keepWroteDotted = true;
+            if (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted) keepWroteDotted2 = true;
+            continue;
+        }
+        const std::string v = rowValue(d);
         const bool openxrScaleRow = isOpenxrRenderScaleRow(d);
         if (v != r.value) {
             if (byMenu) {
