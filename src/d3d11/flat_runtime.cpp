@@ -5784,7 +5784,7 @@ static void replayQueryWriteNote(const ReplayQueryNote& note) {
 }
 void flatRuntimeReplayQueryBegin(ID3D11DeviceContext* ctx, ID3D11Asynchronous* async) {
     if (ctx && ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-        g_replayQueryObservedBegins.fetch_add(1u, std::memory_order_relaxed);
+        g_replayQueryObservedBegins.store(g_replayQueryObservedBegins.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
         const auto kind=replayQueryKind(async);
         ReplayQueryNote note;
         {
@@ -5804,7 +5804,7 @@ void flatRuntimeReplayQueryBegin(ID3D11DeviceContext* ctx, ID3D11Asynchronous* a
 }
 void flatRuntimeReplayQueryEnd(ID3D11DeviceContext* ctx, ID3D11Asynchronous* async) {
     if (ctx && ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-        g_replayQueryObservedEnds.fetch_add(1u, std::memory_order_relaxed);
+        g_replayQueryObservedEnds.store(g_replayQueryObservedEnds.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
         const auto kind=replayQueryKind(async);
         // EndOnly queries (EVENT, TIMESTAMP) never open a bracket; skip the observer lock while VR is active.
         if (kind == FlatReplayQueryTracker::Kind::EndOnly && !runtimeFlatProfile()) return;
@@ -5822,19 +5822,20 @@ void flatRuntimeReplayQueryEnd(ID3D11DeviceContext* ctx, ID3D11Asynchronous* asy
     }
 }
 void flatRuntimeLogReplayQueryStats(const char* tag, uint64_t frames, bool deltaOnly) {
-    static uint64_t lastBegins = 0, lastEnds = 0, lastHits = 0, lastMisses = 0, lastEvicts = 0, lastWatchers = 0;
+    static uint64_t lastBegins = 0, lastEnds = 0, lastMisses = 0, lastEvicts = 0, lastWatchers = 0;
     const uint64_t beginsNow = g_replayQueryObservedBegins.load(std::memory_order_relaxed);
     const uint64_t endsNow = g_replayQueryObservedEnds.load(std::memory_order_relaxed);
     const auto st = replayQueryKindCache().stats();
-    uint64_t b = beginsNow, e = endsNow, h = st.hits, m = st.misses, ev = st.evictions, w = st.watcherCreates;
+    uint64_t b = beginsNow, e = endsNow, m = st.misses, ev = st.evictions, w = st.watcherCreates;
     if (deltaOnly) {
-        b -= lastBegins; e -= lastEnds; h -= lastHits; m -= lastMisses; ev -= lastEvicts; w -= lastWatchers;
+        b -= lastBegins; e -= lastEnds; m -= lastMisses; ev -= lastEvicts; w -= lastWatchers;
         lastBegins = beginsNow; lastEnds = endsNow;
-        lastHits = st.hits; lastMisses = st.misses; lastEvicts = st.evictions; lastWatchers = st.watcherCreates;
+        lastMisses = st.misses; lastEvicts = st.evictions; lastWatchers = st.watcherCreates;
         if (b == 0 && e == 0) return;
     }
-    const uint64_t lookups = h + m;
-    const double hitPct = lookups ? (100.0 * static_cast<double>(h) / static_cast<double>(lookups)) : 0.0;
+    const uint64_t totalCalls = b + e;
+    const uint64_t h = totalCalls >= m ? (totalCalls - m) : 0u;
+    const double hitPct = totalCalls ? (100.0 * static_cast<double>(h) / static_cast<double>(totalCalls)) : 0.0;
     const double perFrame = frames ? (static_cast<double>(b + e) / static_cast<double>(frames)) : 0.0;
     Log::get().note(
         "flat replay query cache (%s): observed %llu begin, %llu end (%.2f calls/frame over %llu frames); "

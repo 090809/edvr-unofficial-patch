@@ -28,7 +28,6 @@ public:
     static constexpr uintptr_t kTagMask = 7u;
 
     struct Stats {
-        uint64_t hits = 0;
         uint64_t misses = 0;
         uint64_t evictions = 0;
         uint64_t watcherCreates = 0;
@@ -63,7 +62,6 @@ public:
                 const uintptr_t tag = entry & kTagMask;
                 if (tag >= 1u && tag <= 4u) {
                     out = static_cast<FlatReplayQueryTracker::Kind>(tag - 1u);
-                    hits_.fetch_add(1u, std::memory_order_relaxed);
                     return true;
                 }
             }
@@ -138,7 +136,6 @@ public:
 
     Stats stats() const noexcept {
         Stats s{};
-        s.hits = hits_.load(std::memory_order_relaxed);
         s.misses = misses_.load(std::memory_order_relaxed);
         s.evictions = evictions_.load(std::memory_order_relaxed);
         s.watcherCreates = watcherCreates_.load(std::memory_order_relaxed);
@@ -148,7 +145,6 @@ public:
     void resetForTest() noexcept {
         for (auto& s : slots_) s.store(0u, std::memory_order_relaxed);
         for (auto& r : rr_) r.store(0u, std::memory_order_relaxed);
-        hits_.store(0u, std::memory_order_relaxed);
         misses_.store(0u, std::memory_order_relaxed);
         evictions_.store(0u, std::memory_order_relaxed);
         watcherCreates_.store(0u, std::memory_order_relaxed);
@@ -190,7 +186,6 @@ private:
 
     std::atomic<uintptr_t> slots_[kSlots]{};
     std::atomic<uint32_t> rr_[kSets]{};
-    std::atomic<uint64_t> hits_{0u};
     std::atomic<uint64_t> misses_{0u};
     std::atomic<uint64_t> evictions_{0u};
     std::atomic<uint64_t> watcherCreates_{0u};
