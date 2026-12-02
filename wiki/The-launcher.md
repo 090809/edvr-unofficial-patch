@@ -100,7 +100,9 @@ Download `ed-up-launcher-linux-<version>.zip` from the [release](https://github.
 
 It runs inside Elite's Proton prefix. Downloads and settings stay there, under `drive_c/users/steamuser/AppData/Local/EDUP` in `steamapps/compatdata/359320/pfx`.
 
-Play starts Elite through Steam. Starting the game directly, without Steam, is a Windows checkbox. On Linux, Play is for a Steam install. An Epic copy can be installed with the launcher, which is run under the copy's own Wine or Proton ([Epic on Linux](Install-on-Linux.md#epic-on-linux)), and it starts from Heroic, Legendary, Lutris or Epic.
+On Linux, **Play VR** and **Play flat** request the matching Elite launch mode in Steam.
+If Steam is waiting for the Proton prefix, close ED-UP to let it start Elite. If Elite still has
+not started, check Steam on the host. Starting the game directly, without Steam, is a Windows checkbox. On Linux, Play is for a Steam install. An Epic copy can be installed with the launcher, which is run under the copy's own Wine or Proton ([Epic on Linux](Install-on-Linux.md#epic-on-linux)), and it starts from Heroic, Legendary, Lutris or Epic.
 
 The window, the updater, and Play are new on Linux. If one of them fails, send the log. [Ask for help](Ask-for-help.md).
 

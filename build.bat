@@ -115,6 +115,12 @@ REM still works when EDUP_X is not set, with one warning; tools\edup_env.py does
 REM the Python tools, and the C++ names are read the same way in src\common\config.cpp.
 for %%V in (SIGN NO_COMPILE_CACHE PROFILE_SYMBOLS NGX_SDK XESS_SDK FSR4_SDK FFX_DX11 EDHM_2DMIGOTO JOBS RIG_TIMEOUT RIG_TIMEOUT_SCALE TRACE_EVENT_DIR ANALYSIS_DIR) do call :edup_legacy_env %%V
 for %%V in (SIGNTOOL SIGN_ENDPOINT SIGN_ACCOUNT SIGN_PROFILE SIGN_SUBJECT) do call :edup_legacy_env %%V
+REM The Python install manager puts a python.exe launcher first on PATH that
+REM runs the real interpreter as a child process. Put the real interpreter's
+REM folder first, so every "python" below and in the tools' child processes is
+REM the interpreter itself: build_lock.py records this cmd.exe as the build's
+REM owner only when it is the helper's direct parent.
+for /f "usebackq delims=" %%P in (`python -c "import sys; print(sys.executable)" 2^>nul`) do set "PATH=%%~dpP;%PATH%"
 if defined EDUP_RIG goto run_rig
 
 where python.exe >nul 2>&1
@@ -264,6 +270,7 @@ python tools\run_jobs.py ^
     --gate "tools\fetch_fsr4.py --self-test" ^
     --gate "tools\gen_installer_rc.py --self-test" ^
     --gate "tools\package_native.py --self-test" ^
+    --gate "tools\package_linux_launcher.py --self-test" ^
     --gate "tools\gen_dittosr_shaders.py --self-test" ^
     --gate "tools\sign_manifest.py --self-test" ^
     --gate "tools\artifact_signing.py --self-test" ^
@@ -859,7 +866,6 @@ python tools\compile_cache.py --prune --keep thunks.obj --keep weapon_ui_getter_
     "src\d3d11\sharpen_pass.cpp" ^
     "src\d3d11\flat_sharpen.cpp" "src\d3d11\flat_ui_layer.cpp" "src\d3d11\flat_star_glow.cpp" "src\d3d11\flat_dof_blur.cpp" ^
     "src\d3d11\loader_panel.cpp" ^
-    "src\d3d11\net_keepalive.cpp" ^
     "src\d3d11\splash_dim.cpp" ^
     "src\d3d11\billboard_fix.cpp" ^
     "src\d3d11\particle_fix.cpp" "src\d3d11\shader_swap.cpp" "src\d3d11\sunglare_fix.cpp" ^
@@ -2198,22 +2204,6 @@ if not exist "%OBJ%\hotkeycapturetest" mkdir "%OBJ%\hotkeycapturetest"
 if errorlevel 1 ( echo [edup] ERROR: hotkey_capture_test build failed & exit /b 1 )
 "%BUILD%\hotkey_capture_test.exe" "%ROOT%" || (
     echo [edup] ERROR: the Hotkeys page failed its format, capture, joystick or row checks
-    exit /b 1
-)
-exit /b 0
-
-:rig_net_keepalive_test
-echo [edup] === net_keepalive_test.exe ===
-REM The loading-connection table: one libcurl multi handle per pump thread, the
-REM 50 s refresh, a full table, the return-address gate. No device and no game.
-if not exist "%OBJ%\netkeepalive" mkdir "%OBJ%\netkeepalive"
-%CC% /nologo /O2 /MT /std:c++17 /EHsc /W4 /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-    /D_CRT_SECURE_NO_WARNINGS /Fo"%OBJ%\netkeepalive"\ /Fe"%BUILD%\net_keepalive_test.exe" ^
-    "tools\net_keepalive_test\net_keepalive_test.cpp" ^
-    /link /INCREMENTAL:NO kernel32.lib user32.lib
-if errorlevel 1 ( echo [edup] ERROR: net_keepalive_test build failed & exit /b 1 )
-"%BUILD%\net_keepalive_test.exe" || (
-    echo [edup] ERROR: loading connection reuse failed its table checks
     exit /b 1
 )
 exit /b 0

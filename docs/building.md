@@ -85,14 +85,28 @@ build if one shows a window or takes the keyboard focus; see
 
 For a native Windows build from Linux, use the **Native Windows build**
 workflow (`.github/workflows/release.yml`). It also runs by itself on every pull
-request and every push to `main` (a `codex/release-*` pull request is left to
-its branch's push run). It runs on Windows Server 2022 with
+request once it is out of draft (a `codex/release-*` pull request is left to
+its branch's push run) and on every `v*` tag, but not on pushes to
+`development` or `main`, whose pull requests already ran it. It runs on Windows Server 2022 with
 Visual Studio 2022, Python 3.12, and all five pinned dependencies. It invokes
 the full `build.bat --wait-lock --jobs 4`, including every test rig (one of
 them builds the launcher), then calls `package.bat`. The packages contain the
 exact version stamp checked by `package_native.py`. Each successful run uploads
 the full build receipt, launcher, native DLLs, the release ZIPs, and
-`SHA256SUMS`. Build logs, phase timings, and failed flat pixel fixtures are
+`SHA256SUMS`. The Linux installer job builds the x86-64 Debian package and
+Flatpak bundle from that validated launcher at the same package version.
+It uploads these unsigned convenience downloads with `SHA256SUMS-linux` as
+`edvr-linux-installers-<run-id>-<run-attempt>`.
+Both installers start a writable launcher copy keyed by the bundled launcher
+hash. The Debian package stores it under
+`${XDG_DATA_HOME:-$HOME/.local/share}/ed-up-launcher/`. The Flatpak stores it
+under `~/.var/app/io.github.characterecho_sean.EDUP/data/ed-up-launcher/`.
+Because the Flatpak requests `--talk-name=org.freedesktop.Flatpak` to launch on
+the host and reach Steam, Proton, Wine, and OpenXR, it is not sandboxed in
+practice.
+The launcher's signed updater replaces that copy, and the Linux wrapper starts
+the replacement after the Wine or Proton process exits.
+Build logs, phase timings, and failed flat pixel fixtures are
 uploaded separately even when a gate fails. The workflow does not create a
 GitHub release or use signing secrets.
 
@@ -158,8 +172,8 @@ build was 20 min a day earlier), so compare runs made together.
 - **Compile cache** (about 100 MB compressed). Key: the runner image, the
   branch and the commit; a run restores the newest cache of its own branch,
   else of the default branch (GitHub shows a run only its own ref's caches and
-  the default branch's, so one `gh workflow run release.yml --ref main` after a
-  merge seeds every branch). It is saved after the build even when a rig
+  the default branch's, so one `gh workflow run release.yml --ref development`
+  after a merge seeds every branch; no push runs it by itself). It is saved after the build even when a rig
   failed, so a rerun after a flake starts warm. Release tags (`v*`) neither
   restore nor save it: they compile from scratch. The build log's
   `compile_cache:` lines are in the `edvr-diagnostics` artifact; the run's job
@@ -194,19 +208,18 @@ gh workflow run release.yml --ref main
 
 These examples use PowerShell syntax compatible with Windows PowerShell 5.1. On
 Linux, run them in `pwsh` with GitHub CLI installed. Inspect a proof run and
-download its packages. Use the run ID shown by `gh run list`; a rerun
-increments `run_attempt`:
+copy the exact artifact names from `ARTIFACTS` in `gh run view`. Use the highest
+listed attempt for each artifact type. The Windows package and Linux installers
+can have different attempt suffixes after a job retry.
 
 ```powershell
 gh run list --workflow release.yml --branch codex/release-workflow --limit 5
 $runId = 'RUN_ID'
+gh run view $runId
 gh run view $runId --log-failed
-$repoName = gh repo view --json nameWithOwner --jq .nameWithOwner
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve repository name' }
-$runAttempt = gh api "repos/$repoName/actions/runs/$runId" --jq .run_attempt
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve run attempt' }
+$windowsArtifact = 'WINDOWS_PACKAGE_ARTIFACT_NAME'  # edvr-packages-<run-id>-<attempt>
 New-Item -ItemType Directory -Force -Path "edvr-artifacts/$runId" | Out-Null
-gh run download $runId -n "edvr-packages-$runId-$runAttempt" -D "edvr-artifacts/$runId"
+gh run download $runId -n $windowsArtifact -D "edvr-artifacts/$runId"
 if ($LASTEXITCODE -ne 0) { throw 'Package download failed' }
 Push-Location "edvr-artifacts/$runId"
 try {
@@ -215,14 +228,21 @@ try {
 } finally { Pop-Location }
 ```
 
-If a run fails, download `edvr-diagnostics-$runId-$runAttempt` in the same way
-and read its build logs and saved fixture before changing a gate. The complete
-Actions job log is also available through `gh run view $runId --log`.
+To inspect the Linux installers, download the `edvr-linux-installers-` artifact
+listed for the same run and verify `SHA256SUMS-linux` as shown below. If a run
+fails, download its `edvr-diagnostics-` artifact and read its build logs and
+saved fixture before changing a gate. The complete Actions job log is also
+available through `gh run view $runId --log`.
 
 For a real release, merge and push the validated source to `main`, then make
 and push its exact version tag from a clean checkout. A pushed `v*` tag runs
 the same full validation and packaging at that tag; the workflow refuses a tag
-whose name is not a semantic version:
+whose name is not a semantic version. Once the tagged run lists an
+`edvr-packages-` artifact under `ARTIFACTS`, use the exact name from the highest
+listed attempt.
+The Windows job uploads it after validation and packaging. You can sign the
+manifests and create the draft while the Linux installers are pending or if
+their job fails.
 
 ```powershell
 git switch main
@@ -237,14 +257,10 @@ git push origin "v$version"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot push version tag' }
 gh run list --workflow release.yml --limit 10
 $runId = 'TAG_RUN_ID'
-gh run watch $runId --exit-status
-if ($LASTEXITCODE -ne 0) { throw 'Tagged Windows build failed' }
-$repoName = gh repo view --json nameWithOwner --jq .nameWithOwner
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve repository name' }
-$runAttempt = gh api "repos/$repoName/actions/runs/$runId" --jq .run_attempt
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve run attempt' }
+gh run view $runId
+$windowsArtifact = 'WINDOWS_PACKAGE_ARTIFACT_NAME'  # edvr-packages-<run-id>-<attempt>
 New-Item -ItemType Directory -Force -Path "edvr-artifacts/$runId" | Out-Null
-gh run download $runId -n "edvr-packages-$runId-$runAttempt" -D "edvr-artifacts/$runId"
+gh run download $runId -n $windowsArtifact -D "edvr-artifacts/$runId"
 if ($LASTEXITCODE -ne 0) { throw 'Package download failed' }
 Push-Location "edvr-artifacts/$runId"
 try {
@@ -292,11 +308,9 @@ python tools/sign_manifest.py verify "edvr-artifacts/$runId"
 if ($LASTEXITCODE -ne 0) { throw 'The signed release folder did not verify' }
 ```
 
-Then attach the two verified ZIPs (`ed-up-<version>.zip`, the files for a manual install,
-and `ed-up-launcher-linux-<version>.zip`, a convenience package outside the signed
-manifest), the split assets, all manifests with
-their `.sig` files, and `SHA256SUMS` to a draft release. A release missing a `.sig` is simply
-not offered to the launcher as an update:
+Create a draft with the verified ZIPs, split assets, signed manifests, and
+`SHA256SUMS`. A release missing a manifest `.sig` is unavailable as a launcher
+update.
 
 ```powershell
 python tools/release_credits.py --from vPREVIOUS --to "v$version" --thanks --out thanks.md
@@ -323,17 +337,86 @@ if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed' }
 
 For a prerelease tag, add `--prerelease` to `gh release create` as well.
 
-On native Windows, where `package.bat <version>` packages the release without
-Actions, the same assets land in `dist\`, `SHA256SUMS` included:
-`package_native.py` writes it, and the workflow only checks that it lists the
-files above with their hashes. `package.bat` prints the signing command when
-it finishes. Run `python tools\sign_manifest.py sign
+When the same tagged run lists an `edvr-linux-installers-` artifact, use the exact
+name from the highest listed attempt and add the verified installers to the
+draft. The Linux ZIP, Debian package, and Flatpak bundle are unsigned convenience
+downloads.
+`SHA256SUMS` covers the ZIP and `SHA256SUMS-linux` covers the two installers.
+The Flatpak bundle records its build time and is not byte-reproducible across
+rebuilds, so `SHA256SUMS-linux` checks a downloaded release file rather than a
+rebuild.
+
+```powershell
+$linuxArtifact = 'LINUX_INSTALLER_ARTIFACT_NAME'  # edvr-linux-installers-<run-id>-<attempt>
+$linuxFolder = "edvr-artifacts/$runId/linux-installers"
+gh run download $runId -n $linuxArtifact -D $linuxFolder
+if ($LASTEXITCODE -ne 0) { throw 'Linux installer download failed' }
+Push-Location $linuxFolder
+try {
+    sha256sum -c SHA256SUMS-linux
+    if ($LASTEXITCODE -ne 0) { throw 'Linux installer checksum verification failed' }
+    $installers = @("ed-up-launcher-linux-$version.deb",
+                    "ed-up-launcher-linux-$version.flatpak", "SHA256SUMS-linux")
+    gh release upload "v$version" @installers
+    if ($LASTEXITCODE -ne 0) { throw 'Linux installer upload failed' }
+} finally { Pop-Location }
+```
+
+On native Windows, a full `build.bat` followed by `package.bat <version>` writes
+the release assets and `SHA256SUMS` to `dist\`. The portable Linux ZIP includes
+the shell launcher. To add the optional file-manager entry point, build it
+from the same commit on an x86-64 Linux host or in x86-64 WSL. From the repo root:
+
+```sh
+mkdir -p build
+cc -std=c17 -O2 -Wall -Wextra -Werror -no-pie -fno-pie src/installer/linux_launcher.c -o build/ed-up-launcher-linux
+```
+
+Place that binary at `build\ed-up-launcher-linux` in the Windows checkout before
+running `package.bat`. `build\full_build_receipt.json` does not cover that Linux
+binary, so rebuild or remove any copy left from an earlier commit; the packager
+logs its hash when present and reports when it is absent. Actions builds it fresh
+from the same commit and supplies it when the Linux entry-point job succeeds.
+
+`package.bat` prints the signing command when it finishes.
+Run `python tools\sign_manifest.py sign
 dist\ed-up-manifest-v3.json`, `... sign dist\ed-up-manifest-v2.json`, and
-`... sign dist\ed-up-manifest.json`, then `python tools\sign_manifest.py verify dist`,
-and attach the files from `dist\` the same way. `package_native.py` writes the
+`... sign dist\ed-up-manifest.json`, then `python tools\sign_manifest.py verify dist`.
+You can create the draft with the verified files from `dist\` and add the Linux
+installers after building them from that release folder.
+`package_native.py` writes the
 split zips with fixed timestamps and file order, so packaging twice gives the
 same bytes, and it removes older `ed-up-dlss-*.zip`, `ed-up-xess-*.zip` and `ed-up-fsr4-*.zip` from
 `dist\` when a runtime's contents change.
+
+### Build the Linux installers locally
+
+After `package.bat` and manifest verification, build the `.deb` and `.flatpak`
+on Linux from the same checkout's `dist/` directory. `--release-dir` checks the
+release version, launcher asset name, size, and SHA-256 against
+`ed-up-manifest-v3.json`. It verifies the manifest against the release keys
+when `ed-up-manifest-v3.json.sig` is present, and prints a notice on stderr when
+the signature file is absent. The packager writes both installers to `dist/` by
+default and needs `dpkg-deb`, `flatpak`, and AppStream Compose (`appstream-compose`
+on Debian and Ubuntu). From the checkout root, with
+`version` set to the version passed to `package.bat`, run the following.
+
+```sh
+python3 tools/package_linux_launcher.py "$version" --release-dir dist
+(
+    cd dist
+    sha256sum -- "ed-up-launcher-linux-$version.deb" \
+        "ed-up-launcher-linux-$version.flatpak" > SHA256SUMS-linux
+    sha256sum -c SHA256SUMS-linux
+)
+```
+
+Attach both installers and `SHA256SUMS-linux` from `dist/`. For a local
+preview, use the default `build/ed-up-launcher.exe` or pass `--launcher-exe`
+explicitly. CI uses `--release-dir` to check the Windows launcher against the
+unsigned manifest generated by the Windows job. The `--format` option selects
+one format. `--dry-run` checks the input and prints the output paths without
+writing them.
 
 To sign the binaries (Authenticode, through Azure Artifact Signing), set
 `EDUP_SIGN=1` for the full `build.bat`. It signs `d3d11.dll` and
@@ -346,7 +429,43 @@ tools\artifact_signing.py check` says what is missing and `... verify <files>`
 re-checks a file. A build asked to sign that cannot, fails. Every signature is
 timestamped and every signing makes new bytes, so a signed `ed-up-launcher.exe`
 differs from release to release even when its code did not, and an installed
-launcher replaces itself each time (see below). The workflow does not sign.
+launcher replaces itself each time (see below).
+
+The release workflow signs the same three binaries through SignPath (the
+SignPath Foundation's free certificate for open-source projects; project
+`edvr-unofficial-patch`). After the full build it uploads `d3d11.dll`,
+`edvr_openxr_runtime.dll` and `ed-up-launcher.exe` as one artifact. SignPath
+signs them as `.signpath/artifact-configuration.xml` says (its
+`github-release` configuration; keep the two the same). Then `python
+tools\artifact_signing.py adopt` checks each signature and its signer, and
+copies the signed files over the build outputs and over
+`edvr_openxr_graphics.dll` and `openvr_api.dll`. The workflow then runs the
+launcher start check and the PE checks again, and `package.bat` packs the
+signed bytes. The openxr_loader, DLSS, XeSS, AMD and EDHM binaries are never
+sent to SignPath.
+
+- A `v*` tag push signs with the `release-signing` policy once the repository
+  variable `SIGNPATH_RELEASE_SIGNING` is `true`. Each request waits up to an
+  hour for the maintainer's approval in SignPath. Leave the variable unset until
+  SignPath has issued the release certificate: until then that policy is
+  invalid, and a tag run asked to sign would fail.
+- A manual run (`gh workflow run release.yml --ref development -f signing=test`)
+  signs with the `test-signing` policy and SignPath's self-signed test
+  certificate. Its packages are proof of the pipeline and must never be
+  released: no machine trusts that certificate.
+- Every other run (pull requests, `main`) does not sign.
+- Signing needs the `SIGNPATH_API_TOKEN` secret, the API token of SignPath's
+  "CI builds" user. It lives in the `signpath` environment, which only `main`,
+  `development` and `v*` tags can use, so a workflow on another branch cannot
+  read it. That also means test signing runs from `development` or `main`. A
+  signing run enters the environment and a run asked to sign without the token
+  fails.
+- The SignPath GitHub App must be installed on the repository.
+- The `release-signing` policy's origin check compares the run against the
+  project's repository URL.
+
+The local `EDVR_SIGN` route above is unchanged. A release is signed by one route
+or the other, never both.
 
 Build every release by the same route. `ed-up-launcher.exe` is the same bytes
 from two builds on one machine, but a CI build and a local build differ, and an

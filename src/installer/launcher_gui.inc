@@ -9,7 +9,7 @@
 // Defined later in gui.cpp.
 void applyLayout();
 void showSurvey();
-void runAction(AppArgs::Act action);
+bool runAction(AppArgs::Act action);
 const wchar_t* installButtonLabel();
 
 enum : int {
@@ -94,6 +94,7 @@ struct LauncherGui {
     bool vrLiveProbeTimedOut = false;  // stops spawning live probes for this session after one timeout
     uint64_t vrProbeGen = 0;
     ULONGLONG vrLastProbeMs = 0;
+    ULONGLONG vrLastLiveProbeMs = 0;
     std::wstring playCaption;        // beside the Play buttons on Screen::Play
     int playCaptionLeft = 320;       // right of visible Play buttons, in design units
     int launchBottom = kLaunchBottomWithDirect;
@@ -261,11 +262,13 @@ void startVrHeadsetProbe(VrProbeTrigger trigger, bool bypassThrottle = false) {
             lg.vrActiveProbeGameDir.clear();
             if (gen == lg.vrProbeGen) {
                 const bool sameDir = lg.vrHaveReport && sameInstallDir(lg.vrReportGameDir, probedDir);
+                const ULONGLONG completedMs = GetTickCount64();
                 const VrHeadsetReport merged =
-                    sameDir ? mergeStaticRefreshWithLive(report, lg.vrReport) : report;
+                    sameDir ? mergeStaticRefreshWithLive(report, lg.vrReport, completedMs - lg.vrLastLiveProbeMs) : report;
+                if (report.hasLiveResult) lg.vrLastLiveProbeMs = completedMs;
                 lg.vrHaveReport = true;
                 lg.vrReportGameDir = probedDir;
-                lg.vrLastProbeMs = GetTickCount64();
+                lg.vrLastProbeMs = completedMs;
                 if (merged.liveProbeTimedOut) lg.vrLiveProbeTimedOut = true;
                 lg.vrReport = merged;
             }
@@ -397,7 +400,7 @@ void updateLauncherControls() {
     // Play route and options (shown on Screen::Play).
     lg.playCaption.clear();
     bool showPair = false, showDirect = false, showSteamFrontier = false, showVrMode = false,
-         playEnabled = false;
+         playEnabled = false, sharedSteamPrefix = false;
     bool showVrButton = false, showFlatButton = false;  // within the pair: only the modes this folder has installed
     const wchar_t* directLabel = tr(L"Start Elite directly (no Frontier launcher)");
     if (survey) {
@@ -408,6 +411,7 @@ void updateLauncherControls() {
         const bool epic = route.kind == RouteKind::Epic;
         showDirect = (route.kind == RouteKind::Steam || frontierStore || epic) && lg.session->directLaunchOffered();
         const bool directOn = showDirect && lg.session->directLaunch();
+        sharedSteamPrefix = runningUnderWine() && route.kind == RouteKind::Steam;
         showSteamFrontier = route.kind == RouteKind::Steam && directOn;
         directLabel = epic ? tr(L"Skip the Epic launcher") : tr(L"Start Elite directly (no Frontier launcher)");
         if (route.kind != RouteKind::None) {
@@ -432,6 +436,8 @@ void updateLauncherControls() {
                                  : bothModes ? tr(L"Starts EDLaunch with the mode you pick, then closes it when Elite exits.")
                                  : hasVr ? tr(L"Starts EDLaunch in VR, then closes it when Elite exits.")
                                          : tr(L"Starts EDLaunch in flat, then closes it when Elite exits.");
+            } else if (sharedSteamPrefix) {
+                lg.playCaption = tr(L"Requests the selected mode in Steam. If Proton waits, close ED-UP.");
             } else {
                 lg.playCaption = route.kind == RouteKind::Steam
                                      ? tr(L"Sets Elite's 3D mode in Settings.xml, then starts Elite through Steam.")
@@ -474,7 +480,7 @@ void updateLauncherControls() {
         lg.lastUpdateLabel = updateLabel;
 
         const int innerLeft = kMargin + kCardPad;
-        const int innerRight = kClientWidth - kMargin - kCardPad;
+        const int innerRight = g.layoutWidth - kMargin - kCardPad;
         HDC dc = GetDC(g.window);
         const HFONT font = ui::fonts().body;
 
@@ -488,11 +494,11 @@ void updateLauncherControls() {
             const int btnLeft = innerRight - btnW;
             const int btnY = onPlay ? (lg.launchBottom + 10 + (kPlayBannerH - 28) / 2) : (kUpdatesTop + 34);
             lg.updateTextRight = available ? (btnLeft - 12) : innerRight;
-            MoveWindow(lg.update, dp(btnLeft), dp(btnY), dp(btnW), dp(28), TRUE);
+            moveContentControl(lg.update, dp(btnLeft), dp(btnY), dp(btnW), dp(28), TRUE);
         }
         if (lg.rc) {
             const int rcW = 248;
-            MoveWindow(lg.rc, dp(innerRight - rcW), dp(kUpdatesTop + 8), dp(rcW), dp(22), TRUE);
+            moveContentControl(lg.rc, dp(innerRight - rcW), dp(kUpdatesTop + 8), dp(rcW), dp(22), TRUE);
         }
 
         // Play VR / Play flat buttons sized to localized text so German/Russian labels never clip.
@@ -515,30 +521,31 @@ void updateLauncherControls() {
         }
         int curX = innerLeft;
         if (showPair && showVrButton) {
-            MoveWindow(lg.playVr, dp(curX), dp(kLaunchBtnY), dp(vrW), dp(kLaunchBtnH), TRUE);
+            moveContentControl(lg.playVr, dp(curX), dp(kLaunchBtnY), dp(vrW), dp(kLaunchBtnH), TRUE);
             curX += vrW + 10;
         }
         if (showPair && showFlatButton) {
-            MoveWindow(lg.playFlat, dp(curX), dp(kLaunchBtnY), dp(flatW), dp(kLaunchBtnH), TRUE);
+            moveContentControl(lg.playFlat, dp(curX), dp(kLaunchBtnY), dp(flatW), dp(kLaunchBtnH), TRUE);
             curX += flatW + 10;
         }
         lg.playCaptionLeft = (showPair && (showVrButton || showFlatButton)) ? (curX + 6) : innerLeft;
 
         // Direct launch checkbox gets the full interior width on its own clean row.
         if (lg.direct)
-            MoveWindow(lg.direct, dp(innerLeft), dp(kLaunchDirectY), dp(innerRight - innerLeft), dp(22), TRUE);
+            moveContentControl(lg.direct, dp(innerLeft), dp(kLaunchDirectY), dp(innerRight - innerLeft), dp(22), TRUE);
 
         // Bottom options row inside Launch card.
         const int optY = showDirect ? kLaunchOptWithDirectY : kLaunchOptNoDirectY;
-        if (lg.closeAfter) MoveWindow(lg.closeAfter, dp(innerLeft), dp(optY + 3), dp(340), dp(22), TRUE);
+        if (lg.closeAfter) moveContentControl(lg.closeAfter, dp(innerLeft), dp(optY + 3), dp(340), dp(22), TRUE);
         if (lg.steamFrontier)
-            MoveWindow(lg.steamFrontier, dp(innerLeft + 352), dp(optY + 3), dp(innerRight - (innerLeft + 352)), dp(22), TRUE);
+            moveContentControl(lg.steamFrontier, dp(innerLeft + 352), dp(optY + 3), dp(innerRight - (innerLeft + 352)), dp(22), TRUE);
         if (lg.vrMode) {
+            ui::styleCombo(lg.vrMode, g.dpi, true);
             const int comboW = dp(212);
             const int comboRight = dp(innerRight);
             const int comboLeft = comboRight - comboW;
             const int comboTop = dp(optY);
-            MoveWindow(lg.vrMode, comboLeft, comboTop, comboW, dp(28), TRUE);
+            moveContentControl(lg.vrMode, comboLeft, comboTop, comboW, dp(28), TRUE);
             SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, 0, dp(24));
             SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), dp(20));
             RECT rc{};
@@ -557,11 +564,7 @@ void updateLauncherControls() {
             if (btnW < 76) btnW = 76;
             if (btnW > 136) btnW = 136;
             const int vrTop = launcherVrTop();
-            MoveWindow(lg.vrRefresh, dp(innerRight - btnW), dp(vrTop + 7), dp(btnW), dp(22), TRUE);
-        }
-
-        if (lg.themeToggle) {
-            MoveWindow(lg.themeToggle, dp(kMargin), dp(kTipTop - 2), dp(70), dp(22), TRUE);
+            moveContentControl(lg.vrRefresh, dp(innerRight - btnW), dp(vrTop + 7), dp(btnW), dp(22), TRUE);
         }
 
         ReleaseDC(g.window, dc);
@@ -635,9 +638,9 @@ void layoutLauncherControls() {
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().body), TRUE);
     for (HWND control : {lg.vrRefresh, lg.themeToggle})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().caption), TRUE);
-    // Position themeToggle immediately (before kMsgFirstScan creates lg.session) so there is no pop-in.
+    // Position the footer even before kMsgFirstScan creates lg.session.
     if (lg.themeToggle) {
-        MoveWindow(lg.themeToggle, dp(kMargin), dp(kTipTop - 2), dp(70), dp(22), TRUE);
+        moveContentControl(lg.themeToggle, dp(kMargin), dp(layoutBottom(kTipTop - 2)), dp(70), dp(22), TRUE);
     }
     lg.layoutDirty = true;
     updateLauncherControls();
@@ -661,7 +664,7 @@ void paintLauncherVrCard(HDC dc) {
     const int top = launcherVrTop();
     const int bottom = top + kVrCardH;
 
-    const RECT card{dp(kMargin), dp(top), dp(kClientWidth - kMargin), dp(bottom)};
+    const RECT card{dp(kMargin), dp(top), dp(g.layoutWidth - kMargin), dp(bottom)};
     ui::paintCard(dc, card, g.dpi);
 
     const VrHeadsetReport& vr = lg.vrReport;
@@ -674,6 +677,14 @@ void paintLauncherVrCard(HDC dc) {
             break;
         case VrStatusKind::Standby:
             badgeText = tr(L"Standby");
+            badgeColour = t.warn;
+            break;
+        case VrStatusKind::HeadsetUnverified:
+            badgeText = tr(L"Unverified");
+            badgeColour = t.warn;
+            break;
+        case VrStatusKind::RuntimeUnverified:
+            badgeText = tr(L"Runtime unverified");
             badgeColour = t.warn;
             break;
         case VrStatusKind::RuntimeInactive:
@@ -696,7 +707,7 @@ void paintLauncherVrCard(HDC dc) {
     }
 
     const int innerLeftPx = dp(kMargin + kCardPad);
-    const int innerRightPx = dp(kClientWidth - kMargin - kCardPad);
+    const int innerRightPx = dp(g.layoutWidth - kMargin - kCardPad);
 
     const std::wstring heading = tr(L"VR headset");
     const int headW = ui::textWidth(dc, heading, f.heading);
@@ -719,6 +730,9 @@ void paintLauncherVrCard(HDC dc) {
     } else if (vr.status == VrStatusKind::Standby) {
         headsetLine = tr(L"Waiting for headset");
         headsetDim = true;
+    } else if (vr.status == VrStatusKind::HeadsetUnverified || vr.status == VrStatusKind::RuntimeUnverified) {
+        headsetLine = tr(L"Headset status unknown");
+        headsetDim = true;
     } else if (vr.status == VrStatusKind::NotConfigured) {
         headsetLine = tr(L"No VR runtime found");
         headsetDim = true;
@@ -727,7 +741,8 @@ void paintLauncherVrCard(HDC dc) {
         headsetDim = true;
     }
 
-    std::wstring runtimeValue = vr.runtimeDisplayName.empty() ? std::wstring(tr(L"None")) : vr.runtimeDisplayName;
+    std::wstring runtimeValue = vr.status == VrStatusKind::RuntimeUnverified ? tr(L"Wine/Proton OpenXR bridge")
+        : vr.runtimeDisplayName.empty() ? tr(L"None") : vr.runtimeDisplayName;
     if (!vr.runtimeVersion.empty() && !vr.runtimeDisplayName.empty()) {
         runtimeValue += L" " + vr.runtimeVersion;
     }
@@ -769,15 +784,30 @@ void paintLauncherVrCard(HDC dc) {
                 detailLine = tr(L"Connected and ready for VR launch.");
             }
             break;
+        case VrStatusKind::HeadsetUnverified:
         case VrStatusKind::Standby:
             if (vr.openCompositeInstalled) {
                 detailLine = tr(L"OpenComposite is installed as Elite's openvr_api.dll, so ED-UP's VR bridge is not active.");
                 detailColour = t.warn;
+            } else if (vr.status == VrStatusKind::HeadsetUnverified) {
+                detailLine = tr(L"Select Refresh to check your headset.");
             } else {
                 detailLine = fillVrPlaceholders(
                     tr(L"%s is running, but no active headset responded. Wake or connect your headset, then refresh."),
                     rtName);
             }
+            break;
+        case VrStatusKind::RuntimeUnverified:
+            if (vr.openCompositeInstalled) {
+                detailLine = tr(L"OpenComposite is installed as Elite's openvr_api.dll, so ED-UP's VR bridge is not active.");
+            } else if (!vr.mismatchRuntimeName.empty()) {
+                detailLine = fillVrPlaceholders(
+                    tr(L"%s is running on the host. This Wine/Proton session could not verify OpenXR access."),
+                    vr.mismatchRuntimeName);
+            } else {
+                detailLine = tr(L"The Wine/Proton OpenXR bridge is configured. Access to its Linux runtime could not be verified.");
+            }
+            detailColour = t.warn;
             break;
         case VrStatusKind::RuntimeInactive:
             if (vr.openCompositeInstalled) {
@@ -854,20 +884,20 @@ void paintLauncherPlay(HDC dc) {
     const ui::Theme& t = ui::theme();
     const ui::Fonts& f = ui::fonts();
 
-    const RECT hero{dp(kMargin), dp(kLaunchTop), dp(kClientWidth - kMargin), dp(lg.launchBottom)};
+    const RECT hero{dp(kMargin), dp(kLaunchTop), dp(g.layoutWidth - kMargin), dp(lg.launchBottom)};
     ui::paintAccentCard(dc, hero, g.dpi);
 
-    RECT launchHead{dp(kMargin + kCardPad), dp(kLaunchTop + 10), dp(kClientWidth - kMargin - kCardPad),
+    RECT launchHead{dp(kMargin + kCardPad), dp(kLaunchTop + 10), dp(g.layoutWidth - kMargin - kCardPad),
                     dp(kLaunchTop + 28)};
     ui::drawText(dc, tr(L"Launch"), launchHead, f.heading, t.text, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    RECT divider{dp(kMargin + kCardPad), dp(kLaunchDividerY), dp(kClientWidth - kMargin - kCardPad),
+    RECT divider{dp(kMargin + kCardPad), dp(kLaunchDividerY), dp(g.layoutWidth - kMargin - kCardPad),
                  dp(kLaunchDividerY) + 1};
     ui::fillRect(dc, divider, t.cardBorder);
 
     if (!lg.session) return;
 
-    RECT caption{dp(lg.playCaptionLeft), dp(kLaunchBtnY - 2), dp(kClientWidth - kMargin - kCardPad),
+    RECT caption{dp(lg.playCaptionLeft), dp(kLaunchBtnY - 2), dp(g.layoutWidth - kMargin - kCardPad),
                  dp(kLaunchBtnY + kLaunchBtnH + 2)};
     ui::drawText(dc, lg.playCaption, caption, f.caption, t.subtext, DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
 
@@ -878,7 +908,7 @@ void paintLauncherPlay(HDC dc) {
 
     if (lg.playBannerShown) {
         const int bannerTop = lg.launchBottom + 10;
-        const RECT banner{dp(kMargin), dp(bannerTop), dp(kClientWidth - kMargin), dp(bannerTop + kPlayBannerH)};
+        const RECT banner{dp(kMargin), dp(bannerTop), dp(g.layoutWidth - kMargin), dp(bannerTop + kPlayBannerH)};
         ui::fillRounded(dc, banner, dp(8), t.cardBg);
         ui::strokeRounded(dc, banner, dp(8), t.accent);
         COLORREF colour = t.text;
@@ -895,7 +925,7 @@ void paintLauncherUpdatesCard(HDC dc) {
     const ui::Theme& t = ui::theme();
     const ui::Fonts& f = ui::fonts();
 
-    const RECT updatesCard{dp(kMargin), dp(kUpdatesTop), dp(kClientWidth - kMargin), dp(kUpdatesBottom)};
+    const RECT updatesCard{dp(kMargin), dp(kUpdatesTop), dp(g.layoutWidth - kMargin), dp(kUpdatesBottom)};
     ui::paintCard(dc, updatesCard, g.dpi);
     RECT updatesHead{dp(kMargin + kCardPad), dp(kUpdatesTop + 8), dp(kMargin + kCardPad + 200),
                      dp(kUpdatesTop + 26)};
@@ -977,6 +1007,7 @@ void applyLauncherLanguage(const std::string& code) {
     setControlText(kIdDiscord, L"Ask on Discord");
     setControlText(kIdCopyPath, L"Copy path");
     setControlText(kIdShowFolder, L"Show folder");
+    setCaptionLabels();
     if (lg.vrRefresh) SetWindowTextW(lg.vrRefresh, lg.vrProbingBusyUi ? tr(L"Checking...") : tr(L"Refresh"));
     syncThemeToggleLabel();
     if (g.search) SendMessageW(g.search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(L"Search settings")));
@@ -1013,10 +1044,8 @@ void applyNativeControlThemes() {
     const bool dark = ui::theme().dark;
     const wchar_t* cfd = dark ? L"DarkMode_CFD" : nullptr;
     const wchar_t* exp = dark ? L"DarkMode_Explorer" : nullptr;
-    if (g.combo) SetWindowTheme(g.combo, cfd, nullptr);
-    if (g.scopeCombo) SetWindowTheme(g.scopeCombo, cfd, nullptr);
-    if (g.languageCombo) SetWindowTheme(g.languageCombo, cfd, nullptr);
-    if (lg.vrMode) SetWindowTheme(lg.vrMode, cfd, nullptr);
+    for (HWND combo : {g.combo, g.scopeCombo, g.languageCombo, lg.vrMode})
+        ui::refreshComboTheme(combo);
     if (g.search) SetWindowTheme(g.search, cfd, nullptr);
     if (g.report) SetWindowTheme(g.report, exp, nullptr);
     if (g.settingsList) {
@@ -1031,7 +1060,7 @@ void applyLauncherTheme(const std::string& mode) {
     else ui::setThemeMode(ui::ThemeMode::System);
     syncThemeToggleLabel();
     if (g.window) {
-        ui::applyWindowChrome(g.window);
+        if (!g.resizable) ui::applyWindowChrome(g.window);
         applyNativeControlThemes();
         RedrawWindow(g.window, nullptr, nullptr,
                      RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
@@ -1047,13 +1076,7 @@ void createLauncherControls(HWND window) {
     lg.direct = ui::makeCheckbox(window, L"Start Elite directly (no Frontier launcher)", kIdDirect, false, f.body);
     lg.closeAfter = ui::makeCheckbox(window, L"Close the launcher once Elite has started", kIdCloseAfter, false, f.body);
     lg.steamFrontier = ui::makeCheckbox(window, L"Use Frontier account login", kIdSteamFrontier, false, f.body);
-    lg.vrMode = CreateWindowExW(0, L"COMBOBOX", L"",
-                                WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
-                                    CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                0, 0, 10, 10, window,
-                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdVrMode)), nullptr, nullptr);
-    SendMessageW(lg.vrMode, WM_SETFONT, reinterpret_cast<WPARAM>(f.body), TRUE);
-    if (ui::theme().dark) SetWindowTheme(lg.vrMode, L"DarkMode_CFD", nullptr);
+    lg.vrMode = ui::makeCombo(window, kIdVrMode, g.dpi, true);
     refillVrModeChoices();
     lg.vrRefresh = ui::makeButton(window, L"Refresh", kIdVrRefresh, ui::ButtonStyle::Secondary, f.caption);
     lg.themeToggle = ui::makeButton(window, L"Theme: follow Windows (switch to light)", kIdThemeToggle,
@@ -1073,6 +1096,10 @@ void launcherBegin() {
     env.closeAfterStartArg = g.args.closeAfterStart;
     env.frontierLoginArg = g.args.frontierLogin;
     env.updatedFlag = g.args.updated;
+    wchar_t installed[2]{};
+    env.managedLinuxLauncher = runningUnderWine() &&
+        GetEnvironmentVariableW(L"EDUP_LINUX_INSTALLED_LAUNCHER", installed, 2) == 1 && installed[0] == L'1';
+    env.selectedGameDir = []() { return g.haveSurvey ? g.survey.game.dir : std::wstring(); };
     wchar_t self[MAX_PATH * 2]{};
     const DWORD n = GetModuleFileNameW(nullptr, self, static_cast<DWORD>(sizeof(self) / sizeof(self[0])));
     env.selfExe.assign(self, n);
@@ -1084,10 +1111,10 @@ void launcherBegin() {
     env.changed = []() { launcherRefresh(); };
     env.payloadSwitched = []() {
         // Switched: look at the folder again, then the ordinary install, with its plan and its confirmation.
-        if (!g.haveSurvey) return;
+        if (!g.haveSurvey) return false;
         g.survey = surveyTarget(g.survey.game, mirrorDirOfGame(g.survey.game));
         showSurvey();
-        runAction(AppArgs::Act::Install);
+        return runAction(AppArgs::Act::Install);
     };
     // A Frontier-store direct launch asks for the login, and for the code Frontier emails, in modal windows
     // of the launcher's own. Both run here, on the window's thread, while the session's worker waits.
@@ -1113,15 +1140,10 @@ void launcherBegin() {
     // Direct launch is not offered under Wine yet: the Steam ticket and the game start have not been shown to
     // work inside a Proton prefix. --direct-dry-run stays, as the way to find out.
     env.directLaunchOffered = !runningUnderWine();
-    env.startNewLauncher = [](const std::wstring& exe) {
-        // Under Wine there is no restart: the session then shows "The launcher was updated. Close this window and
-        // start ED-UP again", as it does when a restart fails. A process the launcher starts may be ended with
-        // Steam's runtime container when the first one exits (unverified).
+    env.startNewLauncher = [](const std::wstring& exe, const std::atomic<bool>& cancel) {
+        // Portable Wine or Proton users reopen the updated launcher themselves.
         if (runningUnderWine()) return false;
-        releaseInstanceMutex();  // the replacement waits for it, but not forever
-        const bool started = startLauncherProcess(exe, restartArguments(true));
-        if (!started) takeInstanceMutex(0);
-        return started;
+        return startLauncherProcess(exe, restartArguments(true), true, &cancel);
     };
     const std::wstring settingsBackupDir = joinPath(env.roots.launcherDir(), L"backups");
     auto lastSettingsSnapshot = std::make_shared<SettingsXmlSnapshot>();

@@ -1,7 +1,7 @@
 # Maintainer workflow (Sean's workstation, releases, and `analysis\`)
 
 Applies **only** when acting as the maintainer on Sean's machine, merging to
-`main`, cutting/signing releases, or working with the private `analysis\`
+`development` or `main`, cutting/signing releases, or working with the private `analysis\`
 repository. External contributors in a fork use
 [CONTRIBUTING.md](../CONTRIBUTING.md) and their own shell and Git workflow.
 
@@ -23,27 +23,46 @@ repository. External contributors in a fork use
   `Get-Content` on a BOM-less UTF-8 file uses the ANSI codepage and turns
   em-dashes into mojibake (once reached a public GitHub comment).
 
-## Git (solo maintainer workflow)
+## Git (`development` and `main`)
 
-- **Branch, commit, merge to `main`, push** — no pull requests for solo
-  maintainer work.
+- **Branches.** `development` is the default branch: every pull request targets
+  it, and it holds work that is not released yet. `main` is the released state.
+  Pages and the wiki deploy from it, and release tags are cut on it. Repository
+  rulesets enforce this:
+  - A pull request into `development` needs one approval from someone other
+    than its author, the maintainer's as well for paths in
+    `.github/CODEOWNERS`, and green `build`, `light-gates` and `self-tests`
+    checks. It merges only by merge commit.
+  - Only the maintainer can update `main` or create, move or delete `v*` tags.
+  - Nobody can force-push or delete either branch.
+- **Maintainer work: branch, commit, merge into `development`, push.** The
+  maintainer's admin bypass skips the pull request. The full local build is
+  the validation, and no CI runs on the push.
 - **Merge with `git merge --no-ff -F <file> <branch>`** (never fast-forward or
-  squash). This keeps one commit per branch on `git log --first-parent`,
-  enables `git bisect start --first-parent` (each step can cost a flight),
-  allows `git revert -m 1 <merge>`, and keeps branch commit hashes reachable
-  for flight logs and `docs\` citations. Write a descriptive merge subject
-  naming what the branch did and any issue number — never an auto-generated
-  branch-name merge subject.
-- **If a push is rejected because `main` moved**, redo the merge cleanly: `git
-  fetch origin`, `git reset --keep origin/main`, merge again, push (avoid `git
-  pull`, which hides the other merge from `--first-parent`, and `git pull
-  --rebase=merges`, which rewrites branch commit hashes).
-- **Checking a branch flight log from `main`:** the log records the branch
-  commit, not the merge commit, so pass `--expect-build <branch commit>`
-  instead of `HEAD`.
-- **Confirm the push landed:** run `git push`, then `git log origin/main -1`
-  and verify the expected commit is on `origin/main` before calling the task
-  done.
+  squash a work branch). This keeps one commit per branch on `git log
+  --first-parent`, enables `git bisect start --first-parent` (each step can
+  cost a flight), allows `git revert -m 1 <merge>`, and keeps branch commit
+  hashes reachable for flight logs and `docs\` citations. Write a descriptive
+  merge subject naming what the branch did and any issue number, never an
+  auto-generated branch-name subject. A contributor's pull request merges with
+  GitHub's merge commit, whose subject is the pull request title, so make the
+  title say what the branch did before merging.
+- **If a push is rejected because `development` moved**, redo the merge
+  cleanly: `git fetch origin`, `git reset --keep origin/development`, merge
+  again, push. Avoid `git pull`, which hides the other merge from
+  `--first-parent`, and `git pull --rebase=merges`, which rewrites branch
+  commit hashes.
+- **Releasing: `main` fast-forwards to the `development` commit being
+  released**: `git fetch origin`, `git push origin <commit>:refs/heads/main`
+  (refused unless it is a fast-forward), then tag that commit `vX.Y.Z` and push
+  the tag. `main` stays a past commit of `development`, with the same
+  `--first-parent` history.
+- **Checking a branch flight log from `development`:** the log records the
+  branch commit, not the merge commit, so pass `--expect-build <branch
+  commit>` instead of `HEAD`.
+- **Confirm the push landed:** run `git push`, then `git log
+  origin/development -1` and verify the expected commit is there before
+  calling the task done.
 
 ## Releases, signing, and credits
 
