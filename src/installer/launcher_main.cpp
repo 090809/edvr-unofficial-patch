@@ -593,7 +593,7 @@ bool launcherStartup(const AppArgs& args, int* exitCode) {
     const std::wstring self = selfPath();
 
     // One window. A launcher started by a self-update waits a moment for the old one to leave.
-    if (!takeInstanceMutex(args.updated ? 8000 : 0)) {
+    if (!takeInstanceMutex(args.updated ? kInstanceHandoffWaitMs : 0, args.updated)) {
         bringRunningLauncherForward();
         return false;
     }
