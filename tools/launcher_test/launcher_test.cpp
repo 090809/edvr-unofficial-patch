@@ -84,6 +84,7 @@
 #include "../../src/installer/launcher_register.h"
 #include "../../src/installer/launcher_session.h"
 #include "../../src/installer/launcher_state.h"
+#include "../../src/installer/settings.h"
 #include "../../src/installer/layout_dpi.h"
 #include "../../src/installer/logbundle.h"
 #include "../../src/installer/machine_id.h"
@@ -3500,26 +3501,93 @@ void testSession() {
         Ui ui;
         LauncherSession session(envFor(&ui, &http, base, true, P(base, L"self.exe")));
         session.setCloseAfterStart(true);
+        const std::wstring live = settingsPathFor(base, "vr");
+        const char* selected = "[fix]\nsun_glare = vivid\n";
+        const char* original = "[fix]\nsun_glare = stock\n";
+        SettingsModel settings;
+        check(writeAll(live, selected) && settings.load(base) && settings.savePreset(L"Travel") &&
+                  writeAll(live, original),
+              "save a preset that differs from the live settings");
         std::wstring uri;
+        bool openAtHandoff = false;
         RouteOps ops;
         ops.underWine = true;
         ops.openUri = [&](const std::wstring& requested) {
             uri = requested;
+            openAtHandoff = ui.closed == 0 && readAll(live) == selected;
             return accepted;
         };
         const WatchNames missing{L"ed_up_absent_game.exe", L"ed_up_absent_frontier.exe"};
-        session.beginPlay(L"Steam", P(base, L"Elite"), true, false, ops, missing, WatchTiming{10, 60, 10});
-        check(uri == L"steam://launch/359320/VR" && ui.closed == 0,
-              "Steam receives the VR request while ED-UP is still open");
+        const WatchTiming timing{10, 60, 10};
+        const auto activate = [&](std::string*, std::function<void(bool)>* finish) {
+            return settings.load(base, "vr", {}, L"Travel") && settings.activatePreset(finish);
+        };
+        session.beginPlay(L"Steam", base, true, false, ops, missing, timing, {}, activate);
+        check(uri == L"steam://launch/359320/VR" && openAtHandoff,
+              "Steam receives the VR request with the chosen preset applied while ED-UP is still open");
         if (accepted) {
             check(contains(session.playLine(), "Proton is waiting") &&
                       ui.pump([&]() { return !session.playing(); }, 2000) &&
                       ui.closed == 0 && !session.gameStarted() && contains(session.playLine(), "Steam did not start Elite"),
                   "a request accepted by the shell without a game leaves ED-UP open and explains the fallback");
+            const std::wstring flat = settingsPathFor(base, "flat");
+            Ui headless;
+            LauncherSession flatSession(envFor(&headless, &http, base, true, P(base, L"self.exe")));
+            GameInstall game;
+            game.dir = base;
+            game.source = L"Steam";
+            bool flatAtHandoff = false;
+            ops.openUri = [&](const std::wstring& requested) {
+                flatAtHandoff = requested == L"steam://launch/359320/option1" &&
+                                readAll(flat) == original && readAll(live) == selected;
+                return true;
+            };
+            beginHeadlessPlay(flatSession, game, false, ops, missing, timing);
+            check(flatAtHandoff,
+                  "headless Flat uses Default when it would otherwise inherit the active VR preset");
+            check(headless.pump([&]() { return !flatSession.playing(); }, 2000) &&
+                      headless.closed == 0 && !flatSession.gameStarted(),
+                  "an accepted headless Steam request still waits for Elite to start");
         } else {
             check(ui.closed == 0 && !session.playing() && !session.gameStarted(),
                   "a failed Steam handoff leaves the window open for retry");
+            check(readAll(live) == original && !fileExists(savedDefaultPath(base, "vr")) &&
+                      !fileExists(activePresetNamePath(base, "vr")) &&
+                      !fileExists(activePresetAppliedPath(base, "vr")),
+                  "a failed Steam handoff restores the live settings and removes the unused snapshot and markers");
         }
+    }
+
+    // Headless Flat must not create edup-flat.ini when no named VR preset is active, even if a stale
+    // presets\vr\default.ini exists without active.txt.
+    {
+        const std::wstring base = fresh("sess-headless-flat-follows");
+        const std::wstring live = settingsPathFor(base, "vr");
+        const std::wstring flat = settingsPathFor(base, "flat");
+        const std::wstring staleDefault = savedDefaultPath(base, "vr");
+        check(writeAll(live, "[fix]\nsun_glare = stock\n") &&
+                  writeAll(staleDefault, "[fix]\nsun_glare = vivid\n"),
+              "seed VR INI with a stale default.ini and no active preset");
+        ScriptedHttp http;
+        Ui headless;
+        LauncherSession flatSession(envFor(&headless, &http, base, true, P(base, L"self.exe")));
+        GameInstall game;
+        game.dir = base;
+        game.source = L"Steam";
+        RouteOps ops;
+        ops.underWine = true;
+        bool flatAtHandoff = false;
+        ops.openUri = [&](const std::wstring& requested) {
+            flatAtHandoff = requested == L"steam://launch/359320/option1" && !fileExists(flat);
+            return true;
+        };
+        const WatchNames missing{L"ed_up_absent_game.exe", L"ed_up_absent_frontier.exe"};
+        const WatchTiming timing{10, 60, 10};
+        beginHeadlessPlay(flatSession, game, false, ops, missing, timing);
+        check(flatAtHandoff && !fileExists(flat),
+              "headless Flat leaves edup-flat.ini absent when no named VR preset is active");
+        check(headless.pump([&]() { return !flatSession.playing(); }, 2000),
+              "headless Flat test completes cleanly");
     }
 
     // A first start with a release out: the payload is none, the check offers A, and nothing downloads until Update.
@@ -3532,7 +3600,10 @@ void testSession() {
         serveRelease(&http, a);
         Ui ui;
         {
-            LauncherSession session(envFor(&ui, &http, base, true, self));
+            bool draftOpen = true;
+            SessionEnv env = envFor(&ui, &http, base, true, self);
+            env.canBeginUpdate = [&]() { return !draftOpen; };
+            LauncherSession session(env);
             check(session.payloadState() == PayloadState::Loading && session.checkState() == CheckState::NotYet, "before start the payload is loading and nothing has been asked");
             session.start();
             check(ui.pump([&]() { return session.payloadState() != PayloadState::Loading && session.checkState() == CheckState::Available; }), "the payload resolves and the check finishes");
@@ -3542,6 +3613,9 @@ void testSession() {
             check(names(settingsFor(base).cacheDir).empty(), "and the cache is empty");
             check(ui.changed > 0 && ui.switched == 0, "the window was told about each change and the payload has not switched");
 
+            session.beginUpdate();
+            check(!session.updating() && http.count("ed-up-core") == 0, "an open draft defers the update");
+            draftOpen = false;
             session.beginUpdate();
             check(session.updating(), "Update marks the session busy at once");
             check(ui.pump([&]() { return ui.switched == 1; }), "the update fills the cache, adopts the manifest and switches the payload");
@@ -5057,7 +5131,7 @@ struct DirectRig {
         dropKeys(keys);
     }
     // Play, with the fake programs' names and quick timing for the Steam route that follows a fallback.
-    void play(const std::wstring& source, bool vr, bool elevated) {
+    void play(const std::wstring& source, bool vr, bool elevated, const PreparePlaySettings& prepare = {}) {
         WatchNames names;
         names.game = kFakeGame;
         names.edlaunch = kFakeEd;
@@ -5065,7 +5139,7 @@ struct DirectRig {
         timing.pollMs = 40;
         timing.startupWaitMs = 300;
         timing.closeWaitMs = 100;
-        session->beginPlay(source, game.product, vr, elevated, rec.ops(), names, timing);
+        session->beginPlay(source, game.product, vr, elevated, rec.ops(), names, timing, {}, prepare);
     }
     bool anyLineLeaks() const {
         for (const std::string& s : seen) {
@@ -5731,10 +5805,16 @@ void testStoreSession() {
     {
         DirectRig rig("store-cancel-login", "direct_launch=on\n", true);
         scriptStore(&rig.http, true);
-        rig.play(L"Frontier launcher", true, false);
+        const std::wstring live = settingsPathFor(rig.game.product, "vr");
+        const char* original = "[fix]\nsun_glare = stock\n";
+        const char* preset = "[fix]\nsun_glare = vivid\n";
+        check(writeAll(live, original), "write live settings before attempting sign-in");
+        const auto prepare = [&](std::string*, std::function<void(bool)>*) { return writeAll(live, preset); };
+        rig.play(L"Frontier launcher", true, false, prepare);
         check(rig.ui.pump([&]() { return !rig.session->playing(); }), "cancelling the login ends the launch");
         check(rig.session->playLine() == "Sign-in cancelled." && rig.started.empty() && rig.rec.uris.empty() && rig.rec.spawns.empty() && rig.minimised == 0 && rig.ui.closed == 0, "the line says so, and nothing is started or opened: " + rig.session->playLine());
         check(rig.http.count(kFAuthPath) == 0 && rig.http.count(kFTokenPath) == 0 && rig.http.count(kPurchasesPath) == 0 && !exists(rig.loginPath), "no sign-in call was made and nothing was stored");
+        check(readAll(live) == original, "cancelling sign-in keeps the live settings intact");
     }
     {
         DirectRig rig("store-cancel-code", "direct_launch=on\n", true);
@@ -8153,14 +8233,28 @@ void testVrHeadsetDetection() {
             timing.startupWaitMs = 200;
             timing.closeWaitMs = 100;
             int noCalls = 0;
+            int prepared = 0;
             noRig.session->beginPlay(L"Steam", noRig.game.product, true, /*elevated=*/false, noRig.rec.ops(),
                                      names, timing, [&]() {
                                          ++noCalls;
                                          return false;
+                                     }, [&](std::string*, std::function<void(bool)>*) {
+                                         ++prepared;
+                                         return true;
                                      });
             check(noCalls == 1 && !noRig.session->playing() && noRig.rec.uris.empty() && noRig.rec.spawns.empty() &&
-                      noRig.started.empty() && noRig.http.requests.empty(),
-                  "answering No in VR pre-flight prompt stops beginPlay before opening Steam or starting Elite");
+                      noRig.started.empty() && noRig.http.requests.empty() && prepared == 0,
+                  "declining VR pre-flight leaves settings untouched and starts nothing");
+
+            noRig.session->beginPlay(L"Steam", noRig.game.product, true, false, noRig.rec.ops(), names, timing, {},
+                                    [&](std::string* error, std::function<void(bool)>*) {
+                                        ++prepared;
+                                        *error = "The selected preset is unreadable.";
+                                        return false;
+                                    });
+            check(prepared == 1 && noRig.session->playLine() == "The selected preset is unreadable." &&
+                      !noRig.session->playing() && noRig.rec.uris.empty() && noRig.rec.spawns.empty(),
+                  "a failed preset activation reports the error and starts nothing");
 
             int yesCalls = 0;
             noRig.session->beginPlay(L"Steam", noRig.game.product, true, /*elevated=*/false, noRig.rec.ops(),

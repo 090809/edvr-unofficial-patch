@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwctype>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -113,8 +114,12 @@ constexpr int kReportBottom = 748;
 constexpr int kReportEditY = 484;
 constexpr int kReportEditH = 254;
 constexpr int kTipTop = 758;
+constexpr int kSettingsTop = 328;
+constexpr int kSettingsSearchY = kSettingsTop + 14;
 #else
 constexpr int kContentBottom = 650;
+constexpr int kSettingsTop = kContentTop;
+constexpr int kSettingsSearchY = 230;
 constexpr int kStatusTop = 184;
 constexpr int kStatusBottom = 372;
 constexpr int kActionsTop = 382;
@@ -129,6 +134,7 @@ constexpr int kReportEditY = 558;
 constexpr int kReportEditH = 84;
 constexpr int kTipTop = 658;  // the tip line's top: the painted sentence and both links share it
 #endif
+constexpr int kSettingsListTop = kSettingsSearchY + 44;
 
 // The client area and every control position below are in 96-dpi units, scaled
 // once at layout time.
@@ -350,10 +356,6 @@ std::wstring mirrorRootOfApp() {
 std::wstring mirrorDirOfGame(const GameInstall& game) {
     return mirrorDirFor(game, mirrorRootOfApp());
 }
-
-#ifndef EDUP_LAUNCHER
-void loadSettings(const std::string& edition);
-#endif
 
 // The report keeps no native scrollbar (an EDIT's bar is the one piece of
 // stock chrome the drawn look could not restyle); the parent paints the
@@ -651,13 +653,13 @@ void applyLayout() {
 
     // Single-line EDITs draw their text at the top of the control, so the
     // search box is sized to its text and centred within the frame painted
-    // around it (230..262 in design units) instead of filling the frame with
+    // around it instead of filling the frame with
     // the text riding high -- the same treatment the settings list gives its
     // inline value editor.
     if (g.search) {
         const int textH = ui::textHeightPx(ui::fonts().body);
-        const int frameTop = dp(230);
-        const int frameH = dp(262) - frameTop;
+        const int frameTop = dp(kSettingsSearchY);
+        const int frameH = dp(kSettingsSearchY + 32) - frameTop;
         const int y = frameTop + (frameH > textH ? (frameH - textH) / 2 : 0);
         moveContentControl(g.search, dp(kMargin + kCardPad), y, dp(320), textH, TRUE);
     }
@@ -666,7 +668,6 @@ void applyLayout() {
     layoutLauncherControls();
     layoutCaptionControls();
 #else
-    // Shown or hidden by the scope, not by the screen alone, so it runs after the loop above.
     syncSettingsSelector();
 #endif
     InvalidateRect(g.window, nullptr, TRUE);
@@ -1039,10 +1040,15 @@ void paintInstallScreen(HDC dc) {
 
 void paintSettingsScreen(HDC dc) {
     const ui::Theme& t = ui::theme();
+#ifdef EDUP_LAUNCHER
+    paintLauncherPresetManager(dc);
+#else
     const ui::Fonts& f = ui::fonts();
-    RECT card{dp(kMargin), dp(kContentTop), dp(g.layoutWidth - kMargin), dp(layoutBottom(kContentBottom))};
+#endif
+    RECT card{dp(kMargin), dp(kSettingsTop), dp(g.layoutWidth - kMargin), dp(layoutBottom(kContentBottom))};
     ui::paintCard(dc, card, g.dpi);
 
+#ifndef EDUP_LAUNCHER
     // No "Settings" heading inside the card: the active tab above already
     // says it, and a heading repeating a tab is the same redundancy the
     // Setup tab was renamed to avoid. The note carries the useful part.
@@ -1053,22 +1059,14 @@ void paintSettingsScreen(HDC dc) {
                   tr(L" of the install above, and live within a second. The few that need a game restart are marked.")
             : tr(L"Pick an install above first.");
     ui::drawText(dc, where, note, f.caption, t.subtext, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+#endif
 
     // The search box is a real edit control with its 3D border taken off, so
     // the frame around it is drawn here to match everything else.
-    // Its right edge stops cleanly short of the right-side mode readout/selector at x=390.
-    RECT search{dp(kMargin + kCardPad) - dp(6), dp(230), dp(kMargin + kCardPad) + dp(328),
-                dp(262)};
+    RECT search{dp(kMargin + kCardPad) - dp(6), dp(kSettingsSearchY), dp(kMargin + kCardPad) + dp(328),
+                dp(kSettingsSearchY + 32)};
     ui::fillRounded(dc, search, dp(6), t.control);
     ui::strokeRounded(dc, search, dp(6), t.controlBorder);
-#ifdef EDUP_LAUNCHER
-    if (g.haveSurvey) {
-        RECT modeBox{dp(390), dp(230), dp(g.layoutWidth - kMargin - kCardPad), dp(262)};
-        const std::wstring modeText = std::wstring(tr(L"Launch Mode")) + L": " +
-                                      tr(g.settingsEdition == "vr" ? L"VR" : L"FLAT");
-        ui::drawText(dc, modeText, modeBox, f.caption, t.subtext, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-#endif
 }
 
 void paintWindow(HWND window) {
@@ -1205,8 +1203,6 @@ void showSurvey() {
 }
 
 #ifndef EDUP_LAUNCHER
-// Loads one settings file into the settings screen. Before a folder is chosen there
-// is nothing to load; the choice is kept for when there is.
 void loadSettings(const std::string& edition) {
     g.settingsEdition = edition;
     if (!g.haveSurvey) return;
@@ -1217,6 +1213,19 @@ void loadSettings(const std::string& edition) {
 #endif
 
 void selectInstall(size_t index) {
+#ifdef EDUP_LAUNCHER
+    const bool changingGame = !g.haveSurvey || index >= g.installs.size() ||
+                              !sameInstallDir(g.survey.game.dir, g.installs[index].dir);
+    if (changingGame && !confirmLauncherDiscard()) {
+        const auto previous = std::find_if(g.installs.begin(), g.installs.end(), [](const GameInstall& game) {
+            return sameInstallDir(g.survey.game.dir, game.dir);
+        });
+        const auto selection = previous == g.installs.end() ? -1 : previous - g.installs.begin();
+        SendMessageW(g.combo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
+        return;
+    }
+    if (changingGame) SetWindowTextW(lg.presetName, L"");
+#endif
     if (index >= g.installs.size()) {
         g.haveSurvey = false;
 #ifdef EDUP_LAUNCHER
@@ -1276,6 +1285,9 @@ void addInstall(const GameInstall& game) {
             return;
         }
     }
+#ifdef EDUP_LAUNCHER
+    if (!confirmLauncherDiscard()) return;
+#endif
     g.installs.push_back(game);
     const std::wstring label = game.source + L"  \x00b7  " + game.dir;
     SendMessageW(g.combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
@@ -1430,6 +1442,7 @@ std::wstring confirmText(const Plan& plan, const wchar_t* verb, bool purge = fal
 bool runAction(AppArgs::Act action) {
     if (!g.haveSurvey) return false;
 #ifdef EDUP_LAUNCHER
+    if (!requireSavedLauncherSettings()) return false;
     if (g.screen != Screen::Install) showScreen(Screen::Install);
 #endif
 
@@ -1728,6 +1741,7 @@ void saveLogs() {
 }
 void showScreen(Screen screen) {
 #ifdef EDUP_LAUNCHER
+    if (g.screen == Screen::Settings && screen != Screen::Settings) settingsListFinishEdit(g.settingsList);
     if (g.screen != Screen::Settings && screen == Screen::Settings) loadLauncherSettings();
 #endif
     g.screen = screen;
@@ -1773,7 +1787,9 @@ void createControls(HWND window) {
     SendMessageW(g.scopeCombo, CB_SETCURSEL, 0, 0);
     place(g.scopeCombo, kClientWidth - kMargin - kCardPad - 218, kScopeY, 218, 30, Screen::Install);
 
-#ifndef EDUP_LAUNCHER
+#ifdef EDUP_LAUNCHER
+    createLauncherPresetManager(window);
+#else
     // The settings screen's file selector, two segmented buttons inside the Settings card.
     g.settingsVr = ui::makeButton(window, L"VR", kIdSettingsVr, ui::ButtonStyle::SegmentActive, f.body);
     g.settingsFlat = ui::makeButton(window, L"Flat", kIdSettingsFlat, ui::ButtonStyle::Segment, f.body);
@@ -1831,11 +1847,11 @@ void createControls(HWND window) {
                                nullptr);
     SendMessageW(g.search, WM_SETFONT, reinterpret_cast<WPARAM>(f.body), TRUE);
     SendMessageW(g.search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(L"Search settings")));
-    place(g.search, kMargin + kCardPad, 232, 320, 28, Screen::Settings);
+    place(g.search, kMargin + kCardPad, kSettingsSearchY + 2, 320, 28, Screen::Settings);
 
     g.settingsList = createSettingsList(window, kIdSettingsList, g.dpi);
-    place(g.settingsList, kMargin + 2, 274, kClientWidth - 2 * kMargin - 4, kContentBottom - 278,
-          Screen::Settings, false, Resize::StretchBoth);
+    place(g.settingsList, kMargin + 2, kSettingsListTop, kClientWidth - 2 * kMargin - 4,
+          kContentBottom - kSettingsListTop - 4, Screen::Settings, false, Resize::StretchBoth);
 
     g.report = CreateWindowExW(0, L"EDIT", L"",
                                WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY, 0,
@@ -2006,7 +2022,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
             if (item->CtlID == kIdCombo || item->CtlID == kIdScope || item->CtlID == kIdLanguage
 #ifdef EDUP_LAUNCHER
-                || item->CtlID == kIdVrMode
+                || item->CtlID == kIdVrMode || item->CtlID == kIdPlayPreset || item->CtlID == kIdSettingsPreset
 #endif
             ) {
                 ui::drawComboItem(item, g.dpi);
@@ -2020,7 +2036,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             MEASUREITEMSTRUCT* measure = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
             if (measure->CtlID == kIdCombo || measure->CtlID == kIdScope || measure->CtlID == kIdLanguage
 #ifdef EDUP_LAUNCHER
-                || measure->CtlID == kIdVrMode
+                || measure->CtlID == kIdVrMode || measure->CtlID == kIdPlayPreset || measure->CtlID == kIdSettingsPreset
 #endif
             ) {
                 measure->itemHeight = static_cast<UINT>(dp(24));
@@ -2184,13 +2200,22 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             // Wine can ask for a brush while it refreshes a closed combo's
             // text. Keep the previous field intact until our buffered paint.
             if (ui::hasStyledComboField(control)) return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
-            const bool isSearch = control == g.search;
-            const COLORREF fill = isSearch ? t.control : t.cardBg;
-            SetTextColor(dc, t.text);
+            const bool onControl = control == g.search
+#ifdef EDUP_LAUNCHER
+                                   || control == lg.presetName
+#endif
+                ;
+            const COLORREF fill = onControl ? t.control : t.cardBg;
+            COLORREF text = t.text;
+#ifdef EDUP_LAUNCHER
+            if (control == lg.presetStatus)
+                text = launcherSettingsDirty() || !g.settings.loaded() ? t.warn : t.subtext;
+#endif
+            SetTextColor(dc, text);
             SetBkColor(dc, fill);
             static HBRUSH brushes[2] = {nullptr, nullptr};
             static COLORREF colours[2] = {0, 0};
-            const int slot = isSearch ? 1 : 0;
+            const int slot = onControl ? 1 : 0;
             if (!brushes[slot] || colours[slot] != fill) {
                 if (brushes[slot]) DeleteObject(brushes[slot]);
                 brushes[slot] = CreateSolidBrush(fill);
@@ -2250,6 +2275,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             runLauncherJob(lparam);
             return 0;
 
+        case kMsgSettingsEdited:
+            updateLauncherPresetManager();
+            return 0;
+
         case WM_TIMER:
             if (launcherTimer(wparam)) return 0;
             break;
@@ -2283,7 +2312,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
 
         case WM_CLOSE:
 #ifdef EDUP_LAUNCHER
-            if (!launcherMayClose()) return 0;
+            if (!launcherMayClose() || !confirmLauncherDiscard()) return 0;
 #endif
             DestroyWindow(window);
             return 0;

@@ -214,9 +214,15 @@ void updateScrollbar(List* list) {
 void commitEdit(List* list);
 void closeChoice(List* list, bool apply);
 
+void notifySettingsEdited(const List* list) {
+    if (list->model && list->model->editsInDraft())
+        PostMessageW(GetParent(list->hwnd), kMsgSettingsEdited, 0, 0);
+}
+
 void hideEdit(List* list) {
-    if (list->edit) ShowWindow(list->edit, SW_HIDE);
     list->editingRow = SIZE_MAX;
+    if (list->edit) ShowWindow(list->edit, SW_HIDE);
+    notifySettingsEdited(list);
 }
 
 void scrollTo(List* list, int position) {
@@ -742,8 +748,7 @@ void paint(List* list) {
 void applyValue(List* list, size_t rowIndex, const std::string& value) {
     if (!list->model) return;
     // Child rows appear or leave with Anti-aliasing, and the frames row with Frame generation.
-    // The click returns as soon as this write finishes, so rebuilding the
-    // list here is the paint the next frame sees.
+    // Rebuild the list before it paints the changed setting.
     const bool reshapes = rowIndex < list->model->rows().size() && list->model->rows()[rowIndex].def &&
                           (isVscreenKey(*list->model->rows()[rowIndex].def, "temporal_aa") ||
                            isVscreenKey(*list->model->rows()[rowIndex].def, "xess_frame_generation"));
@@ -756,27 +761,32 @@ void applyValue(List* list, size_t rowIndex, const std::string& value) {
         // Echoed outside the game folder on every successful write, not just
         // on install: the mirror exists so a game update between now and the
         // next install cannot take today's change with it.
-        updateMirrorIni(list->model->gameDir(), list->mirrorDir);
+        if (list->model->writesLive()) updateMirrorIni(list->model->gameDir(), list->mirrorDir);
         if (reshapes) {
             rebuildItems(list);
             updateScrollbar(list);
         }
+        notifySettingsEdited(list);
     }
     InvalidateRect(list->hwnd, nullptr, TRUE);
 }
 
-void commitEdit(List* list) {
-    if (list->editingRow == SIZE_MAX || !list->edit) return;
+bool pendingEditValue(const List* list, std::string* wanted) {
+    if (!list->model || !list->edit || list->editingRow >= list->model->rows().size()) return false;
     wchar_t buffer[512]{};
     GetWindowTextW(list->edit, buffer, 512);
-    const size_t row = list->editingRow;
-    list->editingRow = SIZE_MAX;  // before applying: the write repaints
-    if (!list->model) return;
-    std::string wanted;
     // "30", "30%" and "0.3" all mean the same on a percentage setting, and
     // anything that is not a number at all is dropped rather than written.
-    if (!list->model->rows()[row].parseTyped(buffer, &wanted)) return;
-    if (wanted != list->model->rows()[row].value) applyValue(list, row, wanted);
+    const SettingRow& row = list->model->rows()[list->editingRow];
+    return row.parseTyped(buffer, wanted) && *wanted != row.value;
+}
+
+void commitEdit(List* list) {
+    std::string wanted;
+    if (!pendingEditValue(list, &wanted)) return;
+    const size_t row = list->editingRow;
+    list->editingRow = SIZE_MAX;  // before applying: the edit repaints
+    applyValue(list, row, wanted);
 }
 
 LRESULT CALLBACK editProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR,
@@ -791,7 +801,6 @@ LRESULT CALLBACK editProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
                 return 0;
             }
             if (wparam == VK_ESCAPE) {
-                list->editingRow = SIZE_MAX;
                 hideEdit(list);
                 SetFocus(list->hwnd);
                 return 0;
@@ -1239,7 +1248,12 @@ LRESULT CALLBACK listProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
             }
             return 0;
         case WM_COMMAND:
-            if (!list || LOWORD(wparam) != kChoiceId) break;
+            if (!list) break;
+            if (LOWORD(wparam) == kEditId && HIWORD(wparam) == EN_CHANGE) {
+                notifySettingsEdited(list);
+                return 0;
+            }
+            if (LOWORD(wparam) != kChoiceId) break;
             if (list->choiceFilling || list->choiceClosing) return 0;
             if (HIWORD(wparam) == CBN_SELENDCANCEL) list->choiceCancel = true;
             if (HIWORD(wparam) == CBN_CLOSEUP) closeChoice(list, true);
@@ -1339,11 +1353,27 @@ HWND createSettingsList(HWND parent, int id, UINT dpi) {
     return hwnd;
 }
 
-void settingsListSetModel(HWND hwnd, SettingsModel* model, const std::wstring& mirrorDir) {
+bool settingsListHasPendingEdit(HWND hwnd) {
+    const List* list = listOf(hwnd);
+    std::string wanted;
+    return list && pendingEditValue(list, &wanted);
+}
+
+void settingsListFinishEdit(HWND hwnd) {
     List* list = listOf(hwnd);
     if (!list) return;
     closeChoice(list, true);
     list->choicePress = false;
+    if (list->editingRow != SIZE_MAX) {
+        commitEdit(list);
+        hideEdit(list);
+    }
+}
+
+void settingsListSetModel(HWND hwnd, SettingsModel* model, const std::wstring& mirrorDir) {
+    List* list = listOf(hwnd);
+    if (!list) return;
+    settingsListFinishEdit(hwnd);
     list->model = model;
     list->mirrorDir = mirrorDir;
     list->scroll = 0;

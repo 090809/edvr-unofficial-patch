@@ -24,6 +24,14 @@ enum : int {
     kIdVrRefresh = 1089,
     kIdThemeToggle = 1090,
     kIdPlay = 1091,
+    kIdPlayPreset = 1092,
+    kIdSettingsPreset = 1093,
+    kIdPresetName = 1094,
+    kIdSavePreset = 1095,
+    kIdRemovePreset = 1096,
+    kIdPresetStatus = 1097,
+    kIdSavePresetChanges = 1098,
+    kIdDiscardPresetChanges = 1099,
 };
 
 constexpr UINT_PTR kTimerVrProbe = 2001;
@@ -49,7 +57,8 @@ const UINT kMsgLauncherJob = WM_APP + 2;
 constexpr int kLaunchTop = kContentTop;
 constexpr int kLaunchBtnY = kLaunchTop + 38;
 constexpr int kLaunchBtnH = 38;
-constexpr int kLaunchDividerY = kLaunchBtnY + kLaunchBtnH + 12;
+constexpr int kLaunchPresetY = kLaunchBtnY + kLaunchBtnH + 10;
+constexpr int kLaunchDividerY = kLaunchPresetY + 40;
 constexpr int kLaunchDirectY = kLaunchDividerY + 10;
 constexpr int kLaunchOptWithDirectY = kLaunchDirectY + 30;
 constexpr int kLaunchOptNoDirectY = kLaunchDividerY + 12;
@@ -57,6 +66,11 @@ constexpr int kLaunchBottomWithDirect = kLaunchOptWithDirectY + 42;
 constexpr int kLaunchBottomNoDirect = kLaunchOptNoDirectY + 42;
 constexpr int kPlayBannerH = 46;
 constexpr int kVrCardH = 96;
+constexpr int kPresetFirstRowY = kContentTop + 33;
+constexpr int kPresetFieldH = 30;
+constexpr int kPresetStatusY = kPresetFirstRowY + kPresetFieldH + 4;
+constexpr int kPresetStatusH = 24;
+constexpr int kPresetNameRowY = kPresetStatusY + kPresetStatusH + 2;
 
 struct VrProbeController {
     std::mutex mu;
@@ -68,9 +82,11 @@ struct VrProbeController {
     }
 };
 
-struct LaunchModeChoice {
+struct LaunchProfileChoice {
     std::wstring gameDir;
     std::string mode;
+    std::wstring vrPreset;
+    std::wstring flatPreset;
 };
 
 struct LauncherGui {
@@ -79,14 +95,27 @@ struct LauncherGui {
     HWND modeVr = nullptr;
     HWND modeFlat = nullptr;
     HWND play = nullptr;
+    HWND playPreset = nullptr;
+    HWND settingsPreset = nullptr;
+    HWND presetStatus = nullptr;
+    HWND presetName = nullptr;
+    HWND savePreset = nullptr;
+    HWND savePresetChanges = nullptr;
+    HWND discardPresetChanges = nullptr;
+    HWND removePreset = nullptr;
     HWND direct = nullptr;           // "Start Elite directly", for Steam / Frontier / Epic installs
     HWND closeAfter = nullptr;       // "Close the launcher once Elite has started", saved in launcher.ini
     HWND steamFrontier = nullptr;    // "Use Frontier account login", for Steam direct launch
     HWND vrMode = nullptr;           // preferred VR headset mode (NotSet or HMD modes) for Settings.xml routes
     HWND vrRefresh = nullptr;        // manual Refresh button in the VR headset readout card
     HWND themeToggle = nullptr;      // bottom-left auto/light/dark theme toggle pill
-    RECT vrModeLabelPx{};            // painted "VR 3D mode" label beside vrMode
-    std::vector<LaunchModeChoice> modeChoices;
+    RECT vrModeLabelPx{};
+    RECT playPresetLabelPx{};
+    RECT settingsPresetLabelPx{};
+    RECT presetNameLabelPx{};
+    RECT presetNameFramePx{};
+    std::vector<LaunchProfileChoice> profileChoices;
+    std::vector<std::wstring> presetNames;
     std::unique_ptr<LauncherSession> session;
     VrHeadsetReport vrReport;
     std::wstring vrReportGameDir;    // install folder `vrReport` belongs to
@@ -130,6 +159,7 @@ struct LauncherGui {
     std::wstring lastUpdateLabel;
     std::wstring lastInstallLabel;
     std::wstring lastDirectLabel;
+    std::wstring lastPresetStatus;
 };
 LauncherGui lg;
 
@@ -362,15 +392,16 @@ std::string launcherRememberedMode() {
     return lg.cachedMode;
 }
 
-void launcherUpdateSettingsToggle();
-
-LaunchModeChoice& launcherModeChoice() {
+LaunchProfileChoice& launcherProfileChoice() {
     const std::wstring& dir = g.survey.game.dir;
-    for (LaunchModeChoice& choice : lg.modeChoices) {
+    for (LaunchProfileChoice& choice : lg.profileChoices) {
         if (sameInstallDir(choice.gameDir, dir)) return choice;
     }
-    lg.modeChoices.push_back({dir, launcherRememberedMode()});
-    return lg.modeChoices.back();
+    const std::wstring settingsDir = mirrorDirOfGame(g.survey.game);
+    const std::wstring root = settingsDir.empty() ? dir : settingsDir;
+    lg.profileChoices.push_back({dir, launcherRememberedMode(), SettingsModel::activePreset(root, "vr"),
+                                 SettingsModel::activePreset(root, "flat")});
+    return lg.profileChoices.back();
 }
 
 bool launcherModeAvailable(const std::string& mode) {
@@ -379,31 +410,137 @@ bool launcherModeAvailable(const std::string& mode) {
     return scope.empty() || scope == "both" || scope == mode;
 }
 
+bool launcherSettingsDirty() {
+    return g.settings.editsInDraft() &&
+           (g.settings.hasUnsavedChanges() || settingsListHasPendingEdit(g.settingsList));
+}
+
 std::string launcherSelectedMode() {
-    return g.haveSurvey ? launcherModeChoice().mode : "vr";
+    return g.haveSurvey ? launcherProfileChoice().mode : "vr";
+}
+
+std::wstring& launcherSelectedPreset() {
+    const bool vr = launcherSelectedMode() == "vr";
+    LaunchProfileChoice& choice = launcherProfileChoice();
+    return vr ? choice.vrPreset : choice.flatPreset;
+}
+
+void syncLauncherPresetCombos(bool refill) {
+    const std::wstring selected = g.haveSurvey ? launcherSelectedPreset() : std::wstring();
+    for (HWND combo : {lg.playPreset, lg.settingsPreset}) {
+        if (!combo) continue;
+        if (refill) {
+            SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(tr(L"Default")));
+            for (size_t index = 0; index < lg.presetNames.size(); ++index) {
+                const std::wstring& name = lg.presetNames[index];
+                const LRESULT item = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+                if (item >= 0) SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                                           static_cast<LPARAM>(index + 1));
+            }
+        }
+        const auto found = std::find(lg.presetNames.begin(), lg.presetNames.end(), selected);
+        const LRESULT selection = found == lg.presetNames.end() ? 0 : found - lg.presetNames.begin() + 1;
+        const LRESULT count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
+        for (LRESULT i = 0; i < count; ++i) {
+            if (SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0) != selection) continue;
+            if (SendMessageW(combo, CB_GETCURSEL, 0, 0) != i)
+                SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+            break;
+        }
+    }
 }
 
 void loadLauncherSettings() {
-    if (!g.haveSurvey) {
-        settingsListSetModel(g.settingsList, nullptr, {});
-        launcherUpdateSettingsToggle();
-        return;
+    // A background survey can refresh the saved settings, but must preserve an open draft
+    // or an in-progress inline edit.
+    if (launcherSettingsDirty() || settingsListHasPendingEdit(g.settingsList)) return;
+    settingsListSetModel(g.settingsList, nullptr, {});
+    std::vector<std::wstring> names;
+    if (g.haveSurvey) {
+        LaunchProfileChoice& choice = launcherProfileChoice();
+        if (!launcherModeAvailable(choice.mode)) choice.mode = choice.mode == "vr" ? "flat" : "vr";
+        g.settingsEdition = choice.mode;
+        const std::wstring dir = mirrorDirOfGame(g.survey.game);
+        names = SettingsModel::listPresets(dir.empty() ? g.survey.game.dir : dir, g.settingsEdition);
+        std::wstring& selected = launcherSelectedPreset();
+        if (!selected.empty() && std::find(names.begin(), names.end(), selected) == names.end())
+            selected.clear();
+        // Default writes directly to disk; named presets stage edits in memory until saved.
+        // SettingsModel writes directly into `dir` when present, so mirror echo is unnecessary.
+        if (g.settings.load(g.survey.game.dir, g.settingsEdition, dir, selected))
+            settingsListSetModel(g.settingsList, &g.settings, {});
     }
-    LaunchModeChoice& choice = launcherModeChoice();
-    if (!launcherModeAvailable(choice.mode)) choice.mode = choice.mode == "vr" ? "flat" : "vr";
-    g.settingsEdition = choice.mode;
-    const std::wstring mirrorDir = mirrorDirOfGame(g.survey.game);
-    g.settings.load(g.survey.game.dir, g.settingsEdition, mirrorDir);
-    settingsListSetModel(g.settingsList, &g.settings, mirrorDir);
+    const bool refill = names != lg.presetNames;
+    lg.presetNames = std::move(names);
+    syncLauncherPresetCombos(refill);
     launcherUpdateSettingsToggle();
 }
 
-int launcherButtonWidth(HDC dc, HWND button, int minWidth, int maxWidth) {
-    wchar_t label[128]{};
-    GetWindowTextW(button, label, 128);
-    const int widthPx = ui::textWidth(dc, label, ui::fonts().body) + dp(24);
-    const int width = g.dpi > 0 ? MulDiv(widthPx, 96, static_cast<int>(g.dpi)) : minWidth;
-    return std::clamp(width, minWidth, maxWidth);
+std::wstring launcherPresetName() {
+    wchar_t name[61]{};
+    GetWindowTextW(lg.presetName, name, 61);
+    const std::wstring raw(name);
+    const auto first = std::find_if_not(raw.begin(), raw.end(), [](wchar_t c) { return std::iswspace(c); });
+    if (first == raw.end()) return {};
+    const auto last = std::find_if_not(raw.rbegin(), raw.rend(), [](wchar_t c) { return std::iswspace(c); });
+    return std::wstring(first, last.base());
+}
+
+void updateLauncherPresetManager() {
+    const bool shown = g.screen == Screen::Settings;
+    for (HWND control : {lg.settingsPreset, lg.presetName, lg.removePreset, lg.savePreset,
+                         lg.savePresetChanges, lg.discardPresetChanges})
+        ShowWindow(control, shown ? SW_SHOW : SW_HIDE);
+    const bool ready = g.haveSurvey && g.settings.loaded();
+    const bool dirty = ready && launcherSettingsDirty();
+    ShowWindow(lg.presetStatus, shown && g.haveSurvey ? SW_SHOW : SW_HIDE);
+    std::wstring status;
+    if (!ready) {
+        status = trLine(g.settings.lastError());
+    } else if (!g.settings.editsInDraft()) {
+        status = g.settings.writesLive()
+                     ? tr(L"Default edits apply live (marked rows need a restart).")
+                     : tr(L"Default edits save right away; press Play to apply.");
+    } else {
+        status = dirty ? tr(L"Unsaved preset changes. Save or discard before playing.")
+                       : tr(L"Preset draft: edits stay unsaved until you save.");
+    }
+    if (lg.lastPresetStatus != status) {
+        lg.lastPresetStatus = status;
+        SetWindowTextW(lg.presetStatus, status.c_str());
+    }
+    const bool canSelect = g.haveSurvey && !launcherBusy();
+    const bool enabled = canSelect && ready;
+    EnableWindow(lg.settingsPreset, canSelect);
+    EnableWindow(lg.presetName, enabled);
+    EnableWindow(lg.removePreset, canSelect && !dirty && !launcherSelectedPreset().empty());
+    EnableWindow(lg.savePresetChanges, enabled && dirty);
+    EnableWindow(lg.discardPresetChanges, enabled && dirty);
+    EnableWindow(lg.savePreset, enabled && !launcherPresetName().empty());
+}
+
+bool confirmLauncherDiscard() {
+    settingsListFinishEdit(g.settingsList);
+    if (!g.settings.hasUnsavedChanges()) return true;
+    if (MessageBoxW(g.window, tr(L"Discard your unsaved settings changes?"), kAppTitle,
+                    MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK)
+        return false;
+    g.settings.discardChanges();
+    return true;
+}
+
+bool requireSavedLauncherSettings() {
+    settingsListFinishEdit(g.settingsList);
+    if (!g.settings.hasUnsavedChanges()) return true;
+    MessageBoxW(g.window, tr(L"Save or discard your changes on the Settings tab first."), kAppTitle,
+                MB_OK | MB_ICONINFORMATION);
+    return false;
+}
+
+void showLauncherPresetError() {
+    const std::wstring error = trLine(g.settings.lastError());
+    MessageBoxW(g.window, error.c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
 }
 
 // The install Play was last pressed for, as an index into g.installs, else g.installs.size(). A folder
@@ -422,6 +559,53 @@ size_t launcherRememberedInstall() {
     return choice;
 }
 
+int launcherButtonWidth(HDC dc, HWND button, int minWidth, int maxWidth) {
+    wchar_t label[128]{};
+    GetWindowTextW(button, label, 128);
+    const int widthPx = ui::textWidth(dc, label, ui::fonts().body) + dp(24);
+    const int width = g.dpi > 0 ? MulDiv(widthPx, 96, static_cast<int>(g.dpi)) : minWidth;
+    return std::clamp(width, minWidth, maxWidth);
+}
+
+void moveLauncherCombo(HWND combo, int x, int y, int width) {
+    ui::styleCombo(combo, g.dpi, true);
+    // MoveWindow sizes the dropdown list as well as positioning its closed field.
+    moveContentControl(combo, dp(x), dp(y), dp(width), dp(kPresetFieldH + 6 * 24), TRUE);
+    SendMessageW(combo, CB_SETITEMHEIGHT, 0, dp(24));
+    SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), dp(22));
+    RECT rc{};
+    GetWindowRect(combo, &rc);
+    const int itemHeight = dp(kPresetFieldH) - (rc.bottom - rc.top - dp(22));
+    if (itemHeight > 0) SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), itemHeight);
+}
+
+void layoutLauncherPresetManager(HDC dc, int left, int right) {
+    const int labelW = 98;
+    const int x = left + labelW;
+    const int gap = 10;
+    const int buttonW = std::max({launcherButtonWidth(dc, lg.savePreset, 124, 196),
+                                  launcherButtonWidth(dc, lg.removePreset, 124, 196),
+                                  launcherButtonWidth(dc, lg.discardPresetChanges, 124, 196)});
+    const int buttonX = right - buttonW;
+    const int saveW = launcherButtonWidth(dc, lg.savePresetChanges, 124, 196);
+    const int saveX = buttonX - gap - saveW;
+    const int nameW = buttonX - x - gap;
+    moveLauncherCombo(lg.settingsPreset, x, kPresetFirstRowY, saveX - x - gap);
+    moveContentControl(lg.savePresetChanges, dp(saveX), dp(kPresetFirstRowY), dp(saveW), dp(kPresetFieldH), TRUE);
+    moveContentControl(lg.removePreset, dp(buttonX), dp(kPresetFirstRowY), dp(buttonW), dp(kPresetFieldH), TRUE);
+    moveContentControl(lg.presetStatus, dp(x), dp(kPresetStatusY), dp(nameW), dp(kPresetStatusH), TRUE);
+    moveContentControl(lg.discardPresetChanges, dp(buttonX), dp(kPresetStatusY), dp(buttonW), dp(kPresetStatusH), TRUE);
+    moveContentControl(lg.savePreset, dp(buttonX), dp(kPresetNameRowY), dp(buttonW), dp(kPresetFieldH), TRUE);
+    const int nameTop = dp(kPresetNameRowY);
+    const int nameBottom = dp(kPresetNameRowY + kPresetFieldH);
+    const int nameTextH = ui::textHeightPx(ui::fonts().body);
+    moveContentControl(lg.presetName, dp(x + 8), nameTop + std::max(0, (nameBottom - nameTop - nameTextH) / 2),
+                       dp(nameW - 16), nameTextH, TRUE);
+    lg.settingsPresetLabelPx = RECT{dp(left), dp(kPresetFirstRowY), dp(x - 8), dp(kPresetFirstRowY + kPresetFieldH)};
+    lg.presetNameLabelPx = RECT{dp(left), nameTop, dp(x - 8), nameBottom};
+    lg.presetNameFramePx = RECT{dp(x), nameTop, dp(x + nameW), nameBottom};
+}
+
 // Shows, hides and enables everything the launcher owns, from the session and the survey.
 void updateLauncherControls() {
     if (!lg.session) return;
@@ -434,7 +618,8 @@ void updateLauncherControls() {
 
     // Install and Repair need the payload; Uninstall works without one (the planner then only keeps more).
     const bool survey = g.haveSurvey;
-    if (survey && !launcherModeAvailable(launcherSelectedMode())) loadLauncherSettings();
+    if (survey && !launcherSettingsDirty() && !launcherModeAvailable(launcherSelectedMode()))
+        loadLauncherSettings();
     const wchar_t* installLabel = installButtonLabel();
     if (g.install && lg.lastInstallLabel != installLabel) {
         lg.lastInstallLabel = installLabel;
@@ -495,9 +680,7 @@ void updateLauncherControls() {
             lg.playCaption = fromUtf8(route.why);
         }
         if (gameHere || g.survey.gameRunningElsewhere) lg.playCaption = tr(L"Elite is already running.");
-    } else {
-        lg.playCaption = tr(L"Pick an install above first.");
-    }
+    } else lg.playCaption = tr(L"Pick an install above first.");
     if (lg.session->playing() || !lg.session->playLine().empty()) lg.playCaption = fromUtf8(lg.session->playLine());
 
     if (lg.direct && lg.lastDirectLabel != directLabel) {
@@ -553,6 +736,15 @@ void updateLauncherControls() {
         moveContentControl(lg.play, dp(playX), dp(kLaunchBtnY), dp(playW), dp(kLaunchBtnH), TRUE);
         lg.playCaptionLeft = playX + playW + 18;
 
+        const int presetX = innerLeft + 80;
+        moveLauncherCombo(lg.playPreset, presetX, kLaunchPresetY, 226);
+        lg.playPresetLabelPx = RECT{dp(innerLeft), dp(kLaunchPresetY), dp(presetX - 8), dp(kLaunchPresetY + kPresetFieldH)};
+        const int vrModeW = 212;
+        const int vrModeX = innerRight - vrModeW;
+        moveLauncherCombo(lg.vrMode, vrModeX, kLaunchPresetY, vrModeW);
+        lg.vrModeLabelPx = RECT{dp(presetX + 238), dp(kLaunchPresetY), dp(vrModeX - 8), dp(kLaunchPresetY + kPresetFieldH)};
+        if (g.screen == Screen::Settings) layoutLauncherPresetManager(dc, innerLeft, innerRight);
+
         // Direct launch checkbox gets the full interior width on its own clean row.
         if (lg.direct)
             moveContentControl(lg.direct, dp(innerLeft), dp(kLaunchDirectY), dp(innerRight - innerLeft), dp(22), TRUE);
@@ -562,22 +754,6 @@ void updateLauncherControls() {
         if (lg.closeAfter) moveContentControl(lg.closeAfter, dp(innerLeft), dp(optY + 3), dp(340), dp(22), TRUE);
         if (lg.steamFrontier)
             moveContentControl(lg.steamFrontier, dp(innerLeft + 352), dp(optY + 3), dp(innerRight - (innerLeft + 352)), dp(22), TRUE);
-        if (lg.vrMode) {
-            ui::styleCombo(lg.vrMode, g.dpi, true);
-            const int comboW = dp(212);
-            const int comboRight = dp(innerRight);
-            const int comboLeft = comboRight - comboW;
-            const int comboTop = dp(optY);
-            moveContentControl(lg.vrMode, comboLeft, comboTop, comboW, dp(28 + 6 * 24), TRUE);
-            SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, 0, dp(24));
-            SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), dp(20));
-            RECT rc{};
-            GetWindowRect(lg.vrMode, &rc);
-            const int frame = (rc.bottom - rc.top) - dp(20);
-            const int fieldItem = dp(28) - frame;
-            if (fieldItem > 0) SendMessageW(lg.vrMode, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), fieldItem);
-            lg.vrModeLabelPx = RECT{dp(innerLeft + 344), comboTop, comboLeft - dp(8), comboTop + dp(28)};
-        }
 
         if (lg.vrRefresh) {
             const int wRefresh = ui::textWidth(dc, tr(L"Refresh"), ui::fonts().caption);
@@ -601,10 +777,14 @@ void updateLauncherControls() {
         EnableWindow(lg.vrRefresh, !lg.vrProbingBusyUi);
     }
 
-    for (HWND control : {lg.modeVr, lg.modeFlat, lg.play}) ShowWindow(control, onPlay ? SW_SHOW : SW_HIDE);
+    for (HWND control : {lg.modeVr, lg.modeFlat, lg.play, lg.playPreset})
+        ShowWindow(control, onPlay ? SW_SHOW : SW_HIDE);
     EnableWindow(lg.modeVr, hasVr && !busy);
     EnableWindow(lg.modeFlat, hasFlat && !busy);
     EnableWindow(lg.play, playEnabled);
+    EnableWindow(lg.playPreset, survey && !busy);
+    EnableWindow(g.settingsList, !lg.session->updating());
+    updateLauncherPresetManager();
 
     ShowWindow(lg.direct, onPlay && showDirect ? SW_SHOW : SW_HIDE);
     EnableWindow(lg.direct, !lg.session->playing() && !busy);
@@ -658,9 +838,11 @@ void layoutLauncherControls() {
     if (!lg.update) return;
     // These are not in `places`, so a change of scale does not reach their font on its own.
     for (HWND control :
-         {lg.update, lg.rc, lg.modeVr, lg.modeFlat, lg.play, lg.direct, lg.closeAfter, lg.steamFrontier, lg.vrMode})
+         {lg.update, lg.rc, lg.modeVr, lg.modeFlat, lg.play, lg.playPreset, lg.direct, lg.closeAfter, lg.steamFrontier,
+          lg.vrMode, lg.settingsPreset, lg.presetName, lg.savePreset, lg.savePresetChanges,
+          lg.discardPresetChanges, lg.removePreset})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().body), TRUE);
-    for (HWND control : {lg.vrRefresh, lg.themeToggle})
+    for (HWND control : {lg.vrRefresh, lg.themeToggle, lg.presetStatus})
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().caption), TRUE);
     // Position the footer even before kMsgFirstScan creates lg.session.
     if (lg.themeToggle) {
@@ -925,6 +1107,8 @@ void paintLauncherPlay(HDC dc) {
                  dp(kLaunchBtnY + kLaunchBtnH + 2)};
     ui::drawText(dc, lg.playCaption, caption, f.caption, t.subtext, DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
 
+    ui::drawText(dc, tr(L"Preset"), lg.playPresetLabelPx, f.caption, t.subtext,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (lg.vrMode && IsWindowVisible(lg.vrMode)) {
         ui::drawText(dc, tr(L"VR 3D mode"), lg.vrModeLabelPx, f.caption, t.subtext,
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -942,6 +1126,24 @@ void paintLauncherPlay(HDC dc) {
     }
 
     paintLauncherVrCard(dc);
+}
+
+void paintLauncherPresetManager(HDC dc) {
+    const ui::Theme& t = ui::theme();
+    const ui::Fonts& f = ui::fonts();
+    const RECT card{dp(kMargin), dp(kContentTop), dp(g.layoutWidth - kMargin), dp(kSettingsTop - 12)};
+    ui::paintCard(dc, card, g.dpi);
+    const RECT heading{dp(kMargin + kCardPad), dp(kContentTop + 10), dp(g.layoutWidth - kMargin - kCardPad),
+                       dp(kContentTop + 29)};
+    const wchar_t* title = !g.haveSurvey ? tr(L"Settings presets")
+                           : g.settingsEdition == "vr" ? tr(L"VR presets") : tr(L"Flat presets");
+    ui::drawText(dc, title, heading, f.heading, t.text, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (!lg.session) return;
+    const UINT labelFlags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    ui::drawText(dc, tr(L"Editing"), lg.settingsPresetLabelPx, f.caption, t.subtext, labelFlags);
+    ui::drawText(dc, tr(L"New name"), lg.presetNameLabelPx, f.caption, t.subtext, labelFlags);
+    ui::fillRounded(dc, lg.presetNameFramePx, dp(6), t.control);
+    ui::strokeRounded(dc, lg.presetNameFramePx, dp(6), GetFocus() == lg.presetName ? t.accent : t.controlBorder);
 }
 
 // Paints the Updates card at the top of Screen::Install (Setup tab).
@@ -1024,6 +1226,10 @@ void applyLauncherLanguage(const std::string& code) {
     setControlText(kIdModeVr, L"VR");
     setControlText(kIdModeFlat, L"FLAT");
     setControlText(kIdPlay, L"Play");
+    setControlText(kIdSavePreset, L"Save as new");
+    setControlText(kIdSavePresetChanges, L"Save changes");
+    setControlText(kIdDiscardPresetChanges, L"Discard changes");
+    setControlText(kIdRemovePreset, L"Remove preset");
     setControlText(kIdDirect, L"Start Elite directly (no Frontier launcher)");
     setControlText(kIdCloseAfter, L"Close the launcher once Elite has started");
     setControlText(kIdSteamFrontier, L"Use Frontier account login");
@@ -1034,8 +1240,11 @@ void applyLauncherLanguage(const std::string& code) {
     if (lg.vrRefresh) SetWindowTextW(lg.vrRefresh, lg.vrProbingBusyUi ? tr(L"Checking...") : tr(L"Refresh"));
     syncThemeToggleLabel();
     if (g.search) SendMessageW(g.search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(L"Search settings")));
+    if (lg.presetName)
+        SendMessageW(lg.presetName, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(L"New preset name")));
     refillScopeChoices();
     refillVrModeChoices();
+    syncLauncherPresetCombos(true);
     if (g.languageCombo) {
         const LRESULT count = SendMessageW(g.languageCombo, CB_GETCOUNT, 0, 0);
         for (LRESULT i = 0; i < count; ++i) {
@@ -1067,8 +1276,9 @@ void applyNativeControlThemes() {
     const bool dark = ui::theme().dark;
     const wchar_t* cfd = dark ? L"DarkMode_CFD" : nullptr;
     const wchar_t* exp = dark ? L"DarkMode_Explorer" : nullptr;
-    for (HWND combo : {g.combo, g.scopeCombo, g.languageCombo, lg.vrMode})
+    for (HWND combo : {g.combo, g.scopeCombo, g.languageCombo, lg.vrMode, lg.playPreset, lg.settingsPreset})
         ui::refreshComboTheme(combo);
+    if (lg.presetName) SetWindowTheme(lg.presetName, cfd, nullptr);
     if (g.search) SetWindowTheme(g.search, cfd, nullptr);
     if (g.report) SetWindowTheme(g.report, exp, nullptr);
     if (g.settingsList) {
@@ -1090,6 +1300,29 @@ void applyLauncherTheme(const std::string& mode) {
     }
 }
 
+void createLauncherPresetManager(HWND window) {
+    const HFONT font = ui::fonts().body;
+    lg.settingsPreset = ui::makeCombo(window, kIdSettingsPreset, g.dpi, true);
+    lg.savePresetChanges = ui::makeButton(window, L"Save changes", kIdSavePresetChanges, ui::ButtonStyle::Primary, font);
+    lg.removePreset = ui::makeButton(window, L"Remove preset", kIdRemovePreset, ui::ButtonStyle::Secondary, font);
+    lg.presetStatus = CreateWindowExW(0, L"STATIC", L"",
+                                     WS_CHILD | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX,
+                                     0, 0, 10, 10, window,
+                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdPresetStatus)), nullptr, nullptr);
+    SendMessageW(lg.presetStatus, WM_SETFONT, reinterpret_cast<WPARAM>(ui::fonts().caption), TRUE);
+    lg.discardPresetChanges = ui::makeButton(window, L"Discard changes", kIdDiscardPresetChanges,
+                                             ui::ButtonStyle::Secondary, font);
+    lg.presetName = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 10, 10,
+                                    window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdPresetName)),
+                                    nullptr, nullptr);
+    SendMessageW(lg.presetName, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    SendMessageW(lg.presetName, EM_SETLIMITTEXT, 60, 0);
+    if (ui::theme().dark) SetWindowTheme(lg.presetName, L"DarkMode_CFD", nullptr);
+    lg.savePreset = ui::makeButton(window, L"Save as new", kIdSavePreset, ui::ButtonStyle::Secondary, font);
+    for (HWND button : {lg.savePresetChanges, lg.removePreset, lg.discardPresetChanges, lg.savePreset})
+        ShowWindow(button, SW_HIDE);
+}
+
 void createLauncherControls(HWND window) {
     const ui::Fonts& f = ui::fonts();
     lg.update = ui::makeButton(window, L"Download & install", kIdUpdate, ui::ButtonStyle::Primary, f.body);
@@ -1097,17 +1330,19 @@ void createLauncherControls(HWND window) {
     lg.modeVr = ui::makeButton(window, L"VR", kIdModeVr, ui::ButtonStyle::SegmentActive, f.body);
     lg.modeFlat = ui::makeButton(window, L"FLAT", kIdModeFlat, ui::ButtonStyle::Segment, f.body);
     lg.play = ui::makeButton(window, L"Play", kIdPlay, ui::ButtonStyle::Primary, f.body);
+    lg.playPreset = ui::makeCombo(window, kIdPlayPreset, g.dpi, true);
+    lg.vrMode = ui::makeCombo(window, kIdVrMode, g.dpi, true);
     lg.direct = ui::makeCheckbox(window, L"Start Elite directly (no Frontier launcher)", kIdDirect, false, f.body);
     lg.closeAfter = ui::makeCheckbox(window, L"Close the launcher once Elite has started", kIdCloseAfter, false, f.body);
     lg.steamFrontier = ui::makeCheckbox(window, L"Use Frontier account login", kIdSteamFrontier, false, f.body);
-    lg.vrMode = ui::makeCombo(window, kIdVrMode, g.dpi, true);
     refillVrModeChoices();
     lg.vrRefresh = ui::makeButton(window, L"Refresh", kIdVrRefresh, ui::ButtonStyle::Secondary, f.caption);
     lg.themeToggle = ui::makeButton(window, L"Theme: follow Windows (switch to light)", kIdThemeToggle,
                                     ui::ButtonStyle::ThemeToggle, f.caption);
     syncThemeToggleLabel();
     for (HWND control :
-         {lg.update, lg.rc, lg.modeVr, lg.modeFlat, lg.play, lg.direct, lg.closeAfter, lg.steamFrontier, lg.vrMode, lg.vrRefresh})
+         {lg.update, lg.rc, lg.modeVr, lg.modeFlat, lg.play, lg.playPreset, lg.vrMode, lg.direct, lg.closeAfter,
+          lg.steamFrontier, lg.vrRefresh})
         ShowWindow(control, SW_HIDE);
 }
 
@@ -1133,6 +1368,7 @@ void launcherBegin() {
         if (!PostMessageW(window, kMsgLauncherJob, 0, reinterpret_cast<LPARAM>(heap))) delete heap;
     };
     env.changed = []() { launcherRefresh(); };
+    env.canBeginUpdate = []() { return !launcherSettingsDirty(); };
     env.payloadSwitched = []() {
         // Switched: look at the folder again, then the ordinary install, with its plan and its confirmation.
         if (!g.haveSurvey) return false;
@@ -1266,6 +1502,33 @@ bool launcherCommand(int id, int code) {
         return true;
     }
     if (!lg.session) return false;
+    if (id == kIdPresetName) {
+        if (code == EN_CHANGE) updateLauncherPresetManager();
+        if (code == EN_SETFOCUS || code == EN_KILLFOCUS) InvalidateRect(g.window, nullptr, FALSE);
+        return true;
+    }
+    if (id == kIdPlayPreset || id == kIdSettingsPreset) {
+        if (code == CBN_SELCHANGE && g.haveSurvey && !launcherBusy()) {
+            const HWND combo = id == kIdPlayPreset ? lg.playPreset : lg.settingsPreset;
+            const LRESULT item = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+            const LRESULT data = item == CB_ERR ? CB_ERR : SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(item), 0);
+            if (data >= 0 && static_cast<size_t>(data) <= lg.presetNames.size()) {
+                const std::wstring name = data == 0 ? std::wstring() : lg.presetNames[static_cast<size_t>(data - 1)];
+                if (name == launcherSelectedPreset()) return true;
+                if (!confirmLauncherDiscard()) {
+                    syncLauncherPresetCombos(false);
+                    return true;
+                }
+                launcherSelectedPreset() = name;
+                SetWindowTextW(lg.presetName, L"");
+                loadLauncherSettings();
+                updateLauncherPresetManager();
+                InvalidateRect(g.window, nullptr, FALSE);
+                if (id == kIdPlayPreset && !g.settings.loaded()) showLauncherPresetError();
+            }
+        }
+        return true;
+    }
     if (id == kIdVrMode && code == CBN_SELCHANGE) {
         const LRESULT index = SendMessageW(lg.vrMode, CB_GETCURSEL, 0, 0);
         if (index != CB_ERR) {
@@ -1280,14 +1543,71 @@ bool launcherCommand(int id, int code) {
         case kIdModeFlat: {
             const std::string mode = id == kIdModeVr ? "vr" : "flat";
             if (launcherBusy() || !launcherModeAvailable(mode) || launcherSelectedMode() == mode) return true;
-            launcherModeChoice().mode = mode;
+            if (!confirmLauncherDiscard()) return true;
+            launcherProfileChoice().mode = mode;
+            SetWindowTextW(lg.presetName, L"");
             loadLauncherSettings();
             updateLauncherControls();
             InvalidateRect(g.window, nullptr, FALSE);
             return true;
         }
+        case kIdSavePresetChanges: {
+            if (!g.haveSurvey || launcherBusy()) return true;
+            settingsListFinishEdit(g.settingsList);
+            if (!g.settings.hasUnsavedChanges()) return true;
+            if (!g.settings.saveChanges()) {
+                showLauncherPresetError();
+                return true;
+            }
+            updateLauncherControls();
+            SetFocus(lg.settingsPreset);
+            return true;
+        }
+        case kIdDiscardPresetChanges:
+            if (g.haveSurvey && !launcherBusy() && confirmLauncherDiscard()) {
+                loadLauncherSettings();
+                updateLauncherPresetManager();
+                SetFocus(lg.settingsPreset);
+            }
+            return true;
+        case kIdSavePreset: {
+            if (!g.haveSurvey || launcherBusy()) return true;
+            const std::wstring name = launcherPresetName();
+            if (name.empty()) return true;
+            settingsListFinishEdit(g.settingsList);
+            if (!g.settings.savePreset(name)) {
+                showLauncherPresetError();
+                return true;
+            }
+            launcherSelectedPreset() = name;
+            g.settings.discardChanges();
+            SetWindowTextW(lg.presetName, L"");
+            loadLauncherSettings();
+            updateLauncherPresetManager();
+            SetFocus(lg.settingsPreset);
+            return true;
+        }
+        case kIdRemovePreset: {
+            if (!g.haveSurvey || launcherBusy()) return true;
+            settingsListFinishEdit(g.settingsList);
+            if (g.settings.hasUnsavedChanges()) return true;
+            const std::wstring name = launcherSelectedPreset();
+            if (name.empty()) return true;
+            const std::wstring prompt = std::wstring(tr(L"Remove this preset?")) + L"\n\n" + name;
+            if (MessageBoxW(g.window, prompt.c_str(), kAppTitle, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+                return true;
+            if (!g.settings.removePreset(name)) {
+                showLauncherPresetError();
+                return true;
+            }
+            launcherSelectedPreset().clear();
+            loadLauncherSettings();
+            updateLauncherPresetManager();
+            SetFocus(lg.settingsPreset);
+            return true;
+        }
         case kIdUpdate:
-            lg.session->beginUpdate();
+            if (requireSavedLauncherSettings()) lg.session->beginUpdate();
             return true;
         case kIdVrRefresh:
             startVrHeadsetProbe(VrProbeTrigger::ManualRefresh);
@@ -1358,11 +1678,13 @@ bool launcherCommand(int id, int code) {
         }
         case kIdPlay: {
             if (!g.haveSurvey || !IsWindowEnabled(lg.play)) return true;
+            if (!requireSavedLauncherSettings()) return true;
             if (launcherCheckEdhmInterference(true) || launcherBusy()) {
                 // Antivirus recovery (synchronous or elevated) ran or is still running; do not launch Elite until it finishes.
                 return true;
             }
-            const bool vr = launcherSelectedMode() == "vr";
+            const std::string mode = launcherSelectedMode();
+            const bool vr = mode == "vr";
             if (vr && !isElevatedForPlay() && lg.vrMode && IsWindowVisible(lg.vrMode)) {
                 // Seed from an existing 3..6 value in Settings.xml before treating the user as
                 // unset; NotSet is reserved for a new VR user who has never chosen one yet.
@@ -1405,9 +1727,56 @@ bool launcherCommand(int id, int code) {
                     }
                 }
             }
+            const std::wstring gameDir = g.survey.game.dir;
+            const std::wstring settingsDir = mirrorDirOfGame(g.survey.game);
+            const std::wstring preset = launcherSelectedPreset();
+            struct LiveEditDecision {
+                bool decided = false;
+                SettingsModel::LiveChangesAction action = SettingsModel::LiveChangesAction::Cancel;
+            };
+            const auto decision = std::make_shared<LiveEditDecision>();
+            const auto confirmPlay = [confirmVr, gameDir, mode, settingsDir, preset, decision]() {
+                if (confirmVr && !confirmVr()) return false;
+                if (gameRunState(gameDir) != GameRunState::NotRunning) return true;
+                std::wstring activeName;
+                if (!SettingsModel::liveChangesSinceApplied(gameDir, mode, settingsDir, &activeName)) return true;
+                const std::wstring targetLabel = preset.empty() ? std::wstring(tr(L"Default")) : preset;
+                const std::wstring prompt =
+                    std::wstring(tr(L"In-game settings changes were detected while this preset was active:")) +
+                    L" " + activeName + L"\n\n" +
+                    tr(L"Yes: Save those changes to that preset and continue with:") + L" " + targetLabel + L"\n" +
+                    tr(L"No: Discard the in-game changes and continue") + L"\n" +
+                    tr(L"Cancel: Do not launch Elite");
+                const int answer = MessageBoxW(g.window, prompt.c_str(), kAppTitle,
+                                               MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3);
+                if (answer == IDCANCEL) return false;
+                decision->decided = true;
+                decision->action = answer == IDYES ? SettingsModel::LiveChangesAction::KeepInPreset
+                                                   : SettingsModel::LiveChangesAction::Discard;
+                return true;
+            };
+            const auto activate = [gameDir, mode, settingsDir, preset, decision](
+                                      std::string* error, std::function<void(bool)>* finish) {
+                const GameRunState running = gameRunState(gameDir);
+                if (running != GameRunState::NotRunning) {
+                    *error = running == GameRunState::Unknown ? "Could not verify that Elite is closed."
+                                                               : "Elite is already running.";
+                    return false;
+                }
+                SettingsModel settings;
+                SettingsModel::ResolveLiveChanges resolve;
+                if (decision->decided) {
+                    const SettingsModel::LiveChangesAction chosen = decision->action;
+                    resolve = [chosen](const std::wstring&, const std::wstring&) { return chosen; };
+                }
+                if (settings.load(gameDir, mode, settingsDir, preset) && settings.activatePreset(finish, resolve))
+                    return true;
+                *error = settings.lastError();
+                return false;
+            };
             invalidateLauncherCache();
-            lg.session->beginPlay(g.survey.game.source, g.survey.game.dir, vr, isElevatedForPlay(), realRouteOps(), WatchNames(),
-                                  WatchTiming(), confirmVr);
+            lg.session->beginPlay(g.survey.game.source, gameDir, vr, isElevatedForPlay(), realRouteOps(), WatchNames(),
+                                  WatchTiming(), confirmPlay, activate);
             g.mode = eliteGameMode();
             rebuildStatus();
             InvalidateRect(g.window, nullptr, FALSE);
@@ -1933,7 +2302,7 @@ void launcherUpdateSettingsToggle() {
     }
 
     migotoRow.onToggle = [](bool want) {
-        if (!lg.session || launcherEdhmBusy()) return;
+        if (!lg.session || launcherEdhmBusy() || !requireSavedLauncherSettings()) return;
         if (want) {
             const bool accepted = lg.session->setEdhm2dMigoto(true, []() {
                 return MessageBoxW(g.window, fromUtf8(kEdhm2dMigotoQuestion).c_str(), kAppTitle,
@@ -1952,7 +2321,7 @@ void launcherUpdateSettingsToggle() {
         }
     };
     migotoRow.onAction = []() {
-        if (!lg.session || launcherEdhmBusy()) return;
+        if (!lg.session || launcherEdhmBusy() || !requireSavedLauncherSettings()) return;
         if (lg.session->edhm2dMigoto() && launcherPayloadReady() &&
             lg.session->payload().kind == PayloadKind::Manifest &&
             payloadInfo().find("edhm_2dmigoto") == nullptr &&
