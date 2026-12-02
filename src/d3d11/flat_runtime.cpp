@@ -9009,6 +9009,11 @@ void FlatRuntimeDrawScope::beginActualDraw(ID3D11Buffer* indirectArgs,UINT indir
     state().weaponFootprint.beginActualDraw(ctx,state().prefix.frame,weaponFootprintSeq,
         weaponDrawKind,weaponDrawCount,actualStart,actualBase,weaponDrawInstances,
         weaponDrawStartInstance,indirectArgs,indirectOffset);
+}
+void FlatRuntimeDrawScope::endActualDraw() {
+    flatcpu::Scope callbacks(flatcpu::kIssueCallbacks,ctx!=nullptr);
+    if(forwardIssue.kind!=forward_light::Issue::None&&!forwardCertEpoch&&ctx)forwardReturn(state(),forwardIssue);
+    if(lightPayloadToken&&ctx)captureLightReturned(state(),lightPayloadToken);
     // Normal-space dust appearance (live [fix] keys), same as vscreen.cpp observedDraw: gain adds additive copies, offset copy adds one small viewport-offset copy.
     if(uiTaken && flatUiLayerDecidedNormalDust() && weaponDrawKind == 'N' && ctx) {
         Config& cfg = Config::get();
@@ -9016,6 +9021,8 @@ void FlatRuntimeDrawScope::beginActualDraw(ID3D11Buffer* indirectArgs,UINT indir
         const float offsetCopy = cfg.getFloat("fix.normal_space_dust_offset_copy", 0.0f);
         const int extra = gain > 1.0f ? static_cast<int>(std::lround(gain)) - 1 : 0;
         if (extra > 0 || offsetCopy > 0.0f) {
+            const uint32_t actualStart=(weaponDrawKind=='D'||weaponDrawKind=='N')?
+                static_cast<uint32_t>(weaponDrawBase):weaponDrawStart;
             FlatComputeInternalScope internal;
             for (int i = 0; i < extra; ++i)
                 ctx->DrawInstanced(weaponDrawCount, weaponDrawInstances, static_cast<UINT>(actualStart), weaponDrawStartInstance);
@@ -9035,11 +9042,6 @@ void FlatRuntimeDrawScope::beginActualDraw(ID3D11Buffer* indirectArgs,UINT indir
             }
         }
     }
-}
-void FlatRuntimeDrawScope::endActualDraw() {
-    flatcpu::Scope callbacks(flatcpu::kIssueCallbacks,ctx!=nullptr);
-    if(forwardIssue.kind!=forward_light::Issue::None&&!forwardCertEpoch&&ctx)forwardReturn(state(),forwardIssue);
-    if(lightPayloadToken&&ctx)captureLightReturned(state(),lightPayloadToken);
     // The game's state back from the layer first, before anything else here reads the context.
     // The bars' strip shader, constants and rasterizer state first (the game's geometry stage back), then the layer's own restore.
     if(uiBarsBound&&ctx){flatUiLayerBarsEnd(ctx);uiBarsBound=false;}
