@@ -4666,6 +4666,10 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
     // Set below, before the game's own issue, when the surface strip drew the intro movie's or the splash's composite in the place of the game's
     // flat quad (intro_curve.h, panel_curve.h panelCurveSurfaceDraw): the game's own draw is then not issued a second time.
     bool stripIssued = false;
+    // Set once the normal-space dust family has been taken into the layer.
+    // Read by observedDraw below; it changes no verdict and only adds the
+    // opt-in brightness/size copies after the game's own draw.
+    bool normalDustLayered = false;
     // The game's own draw, and only it: the class says which kind of altered draw it is
     // (gpu_census.h), so the thunk's real-draw call can be timed as that section. Every
     // other issue through `draw` below passes None and is timed by its own section.
@@ -4673,6 +4677,26 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
         if (owner && uiLayerIssueBlocked()) { objectProbeCandidateDrawIssued(self,false); return false; }
         if (stripIssued) { objectProbeCandidateDrawIssued(self,false); return true; }   // the strip was issued in its place
         const bool issued = draw(altered);
+        if (issued && normalDustLayered && kind == 'N') {
+            const float gain = Config::get().getFloat("fix.normal_space_dust_gain", 1.0f);
+            const float size = Config::get().getFloat("fix.normal_space_dust_size", 0.0f);
+            const int extra = gain > 1.0f ? static_cast<int>(std::lround(gain)) - 1 : 0;
+            for (int i = 0; i < extra; ++i)
+                reissueDrawInstanced<ReissueCaller::DustGain>(
+                    self, count, instances, args.base, args.startInstance);
+            if (size > 0.0f) {
+                D3D11_VIEWPORT original{};
+                UINT viewports = 1;
+                self->RSGetViewports(&viewports, &original);
+                D3D11_VIEWPORT shifted = original;
+                shifted.TopLeftX += size * 2.0f;
+                shifted.TopLeftY += size;
+                self->RSSetViewports(1, &shifted);
+                reissueDrawInstanced<ReissueCaller::DustGain>(
+                    self, count, instances, args.base, args.startInstance);
+                self->RSSetViewports(1, &original);
+            }
+        }
         objectProbeCandidateDrawIssued(self,issued); // observe effective issue state before any bracket restores
         if (seedOutcome.on) seedOutcome.original = seedOutcome.original || issued;
         return issued;
@@ -4694,6 +4718,7 @@ void forwardWithVerdict(ID3D11DeviceContext* self, DrawVerdict v, const DrawCall
         const UiLayerFamily uiFamily = skipFamily ? UiLayerFamily::kNone : uiLayerFamilyOf(g_state, kind, count, instances);
         compositeCounted = uiDepthScope.composite;
         compositeFamily = uiFamily;
+        normalDustLayered = uiLayer && uiFamily == UiLayerFamily::kNormalSpaceDust;
         barsFamily = uiFamily == UiLayerFamily::kSupercruiseBars;
         if (uiFamily != UiLayerFamily::kNone) {
             uiLayer = uiLayerDecide(self, static_cast<int>(uiFamily), uiLayerVerdictForwards(v),
