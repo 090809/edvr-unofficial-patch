@@ -85,8 +85,9 @@ build if one shows a window or takes the keyboard focus; see
 
 For a native Windows build from Linux, use the **Native Windows build**
 workflow (`.github/workflows/release.yml`). It also runs by itself on every pull
-request and every push to `main` (a `codex/release-*` pull request is left to
-its branch's push run). It runs on Windows Server 2022 with
+request once it is out of draft (a `codex/release-*` pull request is left to
+its branch's push run) and on every `v*` tag, but not on pushes to
+`development` or `main`, whose pull requests already ran it. It runs on Windows Server 2022 with
 Visual Studio 2022, Python 3.12, and all five pinned dependencies. It invokes
 the full `build.bat --wait-lock --jobs 4`, including every test rig (one of
 them builds the launcher), then calls `package.bat`. The packages contain the
@@ -171,8 +172,8 @@ build was 20 min a day earlier), so compare runs made together.
 - **Compile cache** (about 100 MB compressed). Key: the runner image, the
   branch and the commit; a run restores the newest cache of its own branch,
   else of the default branch (GitHub shows a run only its own ref's caches and
-  the default branch's, so one `gh workflow run release.yml --ref main` after a
-  merge seeds every branch). It is saved after the build even when a rig
+  the default branch's, so one `gh workflow run release.yml --ref development`
+  after a merge seeds every branch; no push runs it by itself). It is saved after the build even when a rig
   failed, so a rerun after a flake starts warm. Release tags (`v*`) neither
   restore nor save it: they compile from scratch. The build log's
   `compile_cache:` lines are in the `edvr-diagnostics` artifact; the run's job
@@ -233,10 +234,13 @@ fails, download its `edvr-diagnostics-` artifact and read its build logs and
 saved fixture before changing a gate. The complete Actions job log is also
 available through `gh run view $runId --log`.
 
-For a real release, merge and push the validated source to `main`, then make
-and push its exact version tag from a clean checkout. A pushed `v*` tag runs
-the same full validation and packaging at that tag; the workflow refuses a tag
-whose name is not a semantic version. Once the tagged run lists an
+For a real release, choose the validated commit on `development` and push its
+exact version tag from a clean checkout. `main` moves to that tag only after
+the release is published (below), so the site and wiki, which deploy from
+`main`, describe only released code. A pushed `v*` tag runs the same full
+validation and packaging at that tag, and signs the binaries through SignPath
+(see "To sign the binaries" below); the workflow refuses a tag whose name is
+not a semantic version. Once the tagged run lists an
 `edvr-packages-` artifact under `ARTIFACTS`, use the exact name from the highest
 listed attempt.
 The Windows job uploads it after validation and packaging. You can sign the
@@ -244,10 +248,11 @@ manifests and create the draft while the Linux installers are pending or if
 their job fails.
 
 ```powershell
-git switch main
-if ($LASTEXITCODE -ne 0) { throw 'Cannot switch to main' }
-git pull --ff-only
-if ($LASTEXITCODE -ne 0) { throw 'Cannot update main' }
+git fetch origin
+if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch' }
+$commit = 'RELEASE_COMMIT'      # the validated commit on origin/development
+git switch --detach $commit
+if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the release commit' }
 if (git status --porcelain) { throw 'Checkout must be clean before tagging' }
 $version = 'VERSION'            # for example '0.20.0'
 git tag "v$version"
@@ -286,7 +291,7 @@ launcher this build packages and carries that launcher block, which makes
 0.1.0 replace itself and read the schema-2 manifest from then on. It also lists,
 truthfully, each file that has a schema-1 item. It stays until a decision retires it
 (`docs/design-manifest-schema2-2026-11-12.md`). `SHA256SUMS` lists every one of them. The
-workflow never signs. Sign both manifests in your own terminal, because
+workflow never signs the manifests. Sign them in your own terminal, because
 `sign_manifest.py` refuses to run anywhere else, and it reads the private key
 from a hidden prompt or, with `--key-stdin`, from one line on stdin so your
 password manager's command line can supply it. The key is never kept in a
@@ -335,6 +340,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed' }
 ```
 
 For a prerelease tag, add `--prerelease` to `gh release create` as well.
+
+Review the draft, then publish it. After publishing, fast-forward `main` to the
+tag. GitHub refuses the push unless it is a fast-forward, and only the
+maintainer may update `main`. The push deploys the site and the wiki.
+
+```powershell
+gh release edit "v$version" --draft=false
+if ($LASTEXITCODE -ne 0) { throw 'Publishing failed' }
+git push origin "v$version^{commit}:refs/heads/main"
+if ($LASTEXITCODE -ne 0) { throw 'main did not fast-forward to the release' }
+```
 
 When the same tagged run lists an `edvr-linux-installers-` artifact, use the exact
 name from the highest listed attempt and add the verified installers to the
@@ -428,7 +444,46 @@ tools\artifact_signing.py check` says what is missing and `... verify <files>`
 re-checks a file. A build asked to sign that cannot, fails. Every signature is
 timestamped and every signing makes new bytes, so a signed `ed-up-launcher.exe`
 differs from release to release even when its code did not, and an installed
-launcher replaces itself each time (see below). The workflow does not sign.
+launcher replaces itself each time (see below).
+
+The release workflow signs the same three binaries through SignPath (the
+SignPath Foundation's free certificate for open-source projects; project
+`edvr-unofficial-patch`). After the full build it uploads `d3d11.dll`,
+`edvr_openxr_runtime.dll` and `ed-up-launcher.exe` as one artifact. SignPath
+signs them as `.signpath/artifact-configuration.xml` says (its
+`github-release` configuration; keep the two the same). Then `python
+tools\artifact_signing.py adopt` checks each signature and its signer, and
+copies the signed files over the build outputs and over
+`edvr_openxr_graphics.dll` and `openvr_api.dll`. The workflow then runs the
+launcher start check and the PE checks again, and `package.bat` packs the
+signed bytes. The openxr_loader, DLSS, XeSS, AMD and EDHM binaries are never
+sent to SignPath.
+
+- A `v*` tag push signs with the `release-signing` policy once the repository
+  variable `SIGNPATH_RELEASE_SIGNING` is `true`. Each request waits up to an
+  hour for the maintainer's approval in SignPath. Leave the variable unset until
+  SignPath has issued the release certificate: until then that policy is
+  invalid, and a tag run asked to sign would fail.
+- A manual run (`gh workflow run release.yml --ref development -f signing=test`)
+  signs with the `test-signing` policy and SignPath's self-signed test
+  certificate. Its packages are proof of the pipeline and must never be
+  released: no machine trusts that certificate.
+- Every other run (pull requests, release branches, other manual runs) does
+  not sign.
+- Signing needs the `SIGNPATH_API_TOKEN` secret, the API token of SignPath's
+  "CI builds" user. It lives in the `signpath` environment, which only `main`,
+  `development` and `v*` tags can use, so a workflow on another branch cannot
+  read it. That also means test signing runs from `development` or `main`. A
+  signing run enters the environment and a run asked to sign without the token
+  fails.
+- The SignPath GitHub App must be installed on the repository.
+- The `release-signing` policy's origin check compares the run against the
+  project's repository URL.
+
+Releases sign through SignPath. The local `EDUP_SIGN` route above is the
+fallback for when SignPath cannot sign: it signs as CharacterEcho LLC, not the
+SignPath Foundation, so a release is signed by one route or the other, never
+both.
 
 Build every release by the same route. `ed-up-launcher.exe` is the same bytes
 from two builds on one machine, but a CI build and a local build differ, and an

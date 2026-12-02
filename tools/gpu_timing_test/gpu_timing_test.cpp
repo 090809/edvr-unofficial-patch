@@ -12,6 +12,7 @@
 #include <memory>
 #include "../../src/d3d11/gpu_timing.h"
 #include "../../src/d3d11/flat_replay_query_cache.h"
+#include "../../src/d3d11/gpu_query_count.h"
 #include "../../src/d3d11/gpu_frame_timing.h"
 #include "../../src/common/gpu_frame_protocol.h"
 extern "C" uint64_t WINAPI edvrGpuFrameEvent(unsigned, unsigned, uint64_t, unsigned, unsigned, void*);
@@ -1051,6 +1052,19 @@ void hdrSeedProbeCases(Device& d) {
         frame.consume(); frame.finish(); probe.reset(f.ctx()); f.finish();
     }
 }
+void censusScopeOwnerCases(Device& d) {
+    // Verify gpuTimingCensusScopeEnd attributes its disjoint End to GpuCensus, not Other.
+    check(gpuTimingBind(d.dev.Get(), d.ctx.Get()), "census owner tag: bind WARP timing owner");
+    const GpuQueryCounts before = gpuQueryCountsNow();
+    const uint64_t now = GetTickCount64();
+    check(gpuTimingCensusScopeEnsure(d.ctx.Get(), now), "census owner tag: ensure scope");
+    gpuTimingCensusScopeEnd(d.ctx.Get(), now);
+    const GpuQueryCounts after = gpuQueryCountsNow();
+    check(after.ends[static_cast<size_t>(GpuQueryOwner::GpuCensus)] == before.ends[static_cast<size_t>(GpuQueryOwner::GpuCensus)] + 1u &&
+              after.ends[static_cast<size_t>(GpuQueryOwner::Other)] == before.ends[static_cast<size_t>(GpuQueryOwner::Other)],
+          "gpuTimingCensusScopeEnd counts under GpuCensus, not Other");
+    gpuTimingShutdown(d.ctx.Get());
+}
 void replayQueryCacheCases(Device& d) {
     FlatReplayQueryKindCache cache;
     D3D11_QUERY_DESC tsDesc{D3D11_QUERY_TIMESTAMP, 0};
@@ -1118,7 +1132,7 @@ void replayQueryCacheCases(Device& d) {
         check(!cache.lookup(raws[i], k), "COM teardown invalidates way even after eviction/re-insert");
     }
 }
-void run(){Runtime runtime;Device device(runtime);policyCases(device,runtime);frameDriverCases(device);controllerCases(device,runtime);nativeWork(device);nativeFrameWork(device);hdrDrawRouteCases(device);hdrSeedProbeCases(device);replayQueryCacheCases(device);std::printf("PASS: %u shared GPU timer lifecycle checks\n",checks);}
+void run(){Runtime runtime;Device device(runtime);policyCases(device,runtime);frameDriverCases(device);controllerCases(device,runtime);nativeWork(device);nativeFrameWork(device);hdrDrawRouteCases(device);hdrSeedProbeCases(device);censusScopeOwnerCases(device);replayQueryCacheCases(device);std::printf("PASS: %u shared GPU timer lifecycle checks\n",checks);}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {

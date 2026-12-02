@@ -8916,6 +8916,142 @@ void testEdhm2dMigoto() {
     }
 }
 
+void testControlRepaint() {
+    section("control repaint");
+    const ui::ThemeMode previousMode = ui::themeMode();
+    ui::setThemeMode(ui::ThemeMode::Dark);
+    ui::buildFonts(96);
+    const ui::Theme& t = ui::theme();
+
+    HWND parent = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP,
+                                  0, 0, 320, 160, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    check(parent != nullptr, "creates hidden host window for control repaint checks");
+    if (!parent) {
+        ui::setThemeMode(previousMode);
+        return;
+    }
+
+    constexpr int kSurfaceW = 220;
+    constexpr int kSurfaceH = 60;
+    constexpr COLORREF kSentinel = RGB(255, 0, 255);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = kSurfaceW;
+    bmi.bmiHeader.biHeight = -kSurfaceH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC memDc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = memDc ? CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    HGDIOBJ oldBitmap = (memDc && bitmap) ? SelectObject(memDc, bitmap) : nullptr;
+    check(memDc != nullptr && bitmap != nullptr, "creates offscreen 32-bit DIB for paint verification");
+
+    auto fillSurface = [&](COLORREF colour) {
+        RECT full{0, 0, kSurfaceW, kSurfaceH};
+        ui::fillRect(memDc, full, colour);
+    };
+
+    if (memDc && bitmap) {
+        HWND button = ui::makeButton(parent, L"Install", 101, ui::ButtonStyle::Primary, ui::fonts().body);
+        HWND checkbox = ui::makeCheckbox(parent, L"Keep settings", 102, false, ui::fonts().body);
+        check(button != nullptr && checkbox != nullptr, "creates owner-drawn button and checkbox");
+        if (button && checkbox) {
+            MoveWindow(button, 0, 0, 120, 32, FALSE);
+            MoveWindow(checkbox, 0, 40, 180, 22, FALSE);
+            check(SendMessageW(button, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1,
+                  "owner-drawn button suppresses system WM_ERASEBKGND");
+            check(SendMessageW(checkbox, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1,
+                  "owner-drawn checkbox suppresses system WM_ERASEBKGND");
+            ui::setButtonStyle(button, ui::ButtonStyle::Primary);
+            ui::setButtonStyle(button, ui::ButtonStyle::Secondary);
+            DRAWITEMSTRUCT buttonItem{};
+            buttonItem.CtlType = ODT_BUTTON;
+            buttonItem.hwndItem = button;
+            buttonItem.hDC = memDc;
+            buttonItem.rcItem = RECT{0, 0, 120, 32};
+            fillSurface(kSentinel);
+            check(ui::drawOwnerDrawn(&buttonItem, 96), "drawOwnerDrawn paints restyled button");
+            check(GetPixel(memDc, 0, 0) == t.cardBg && GetPixel(memDc, 6, 16) == t.control,
+                  "restyled secondary button paints card surface and themed control face");
+            check(!ui::hasStyledComboField(button) && !ui::hasStyledComboField(nullptr),
+                  "hasStyledComboField is false for buttons and null handles");
+        }
+
+        HWND combo = ui::makeCombo(parent, 103, 96, true);
+        check(combo != nullptr, "creates an owner-drawn dropdown");
+        if (combo) {
+            const bool wine = runningUnderWine();
+            check(ui::hasStyledComboField(combo) == wine,
+                  "dropdown uses buffered chrome on Wine and native chrome on Windows");
+            MoveWindow(combo, 0, 0, 200, 120, FALSE);
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Alpha"));
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Beta"));
+            SendMessageW(combo, CB_SETCURSEL, 0, 0);
+            if (wine) {
+                check(SendMessageW(combo, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1,
+                      "styled combo skips default WM_ERASEBKGND");
+                RECT client{};
+                GetClientRect(combo, &client);
+                fillSurface(kSentinel);
+                SendMessageW(combo, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDc), PRF_CLIENT);
+                check(GetPixel(memDc, 0, 0) == t.cardBg && GetPixel(memDc, 5, client.bottom / 2) == t.control,
+                      "WM_PRINTCLIENT paints the closed combo field with card surface and control fill");
+                COMBOBOXINFO info{};
+                info.cbSize = sizeof(info);
+                check(GetComboBoxInfo(combo, &info) != FALSE && info.hwndList != nullptr,
+                      "styled combo exposes its popup listbox handle");
+                if (info.hwndList) {
+                    fillSurface(kSentinel);
+                    check(SendMessageW(info.hwndList, WM_ERASEBKGND, reinterpret_cast<WPARAM>(memDc), 0) == 1 &&
+                          GetPixel(memDc, 1, 1) == t.cardBg,
+                          "styled combo popup paints the card background during WM_ERASEBKGND");
+                }
+            }
+
+            DRAWITEMSTRUCT comboItem{};
+            comboItem.CtlType = ODT_COMBOBOX;
+            comboItem.hwndItem = combo;
+            comboItem.hDC = memDc;
+            comboItem.rcItem = RECT{0, 0, 180, 24};
+            comboItem.itemID = 0;
+            comboItem.itemState = ODS_COMBOBOXEDIT;
+            fillSurface(kSentinel);
+            ui::drawComboItem(&comboItem, 96);
+            check(GetPixel(memDc, 1, 1) == (wine ? kSentinel : t.cardBg),
+                  "native dropdown paints its selection through WM_DRAWITEM; Wine paints the field as a unit");
+
+            comboItem.itemState = 0;
+            fillSurface(kSentinel);
+            ui::drawComboItem(&comboItem, 96);
+            check(GetPixel(memDc, 1, 1) == t.cardBg,
+                  "drawComboItem paints unselected popup rows with the card background");
+
+            comboItem.itemID = 1;
+            comboItem.itemState = ODS_SELECTED;
+            fillSurface(kSentinel);
+            ui::drawComboItem(&comboItem, 96);
+            check(GetPixel(memDc, 1, 1) == t.controlHover,
+                  "drawComboItem paints selected popup rows with the hover background");
+
+            ui::styleCombo(combo, 144, false);
+            check(ui::hasStyledComboField(combo) == wine, "a DPI change preserves the dropdown's paint path");
+            if (wine) {
+                fillSurface(kSentinel);
+                SendMessageW(combo, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDc), PRF_CLIENT);
+                check(GetPixel(memDc, 0, 0) == t.windowBg,
+                      "styleCombo updates the closed field outer surface when moved off a card");
+            }
+        }
+    }
+
+    if (memDc && oldBitmap) SelectObject(memDc, oldBitmap);
+    if (bitmap) DeleteObject(bitmap);
+    if (memDc) DeleteDC(memDc);
+    DestroyWindow(parent);
+    ui::setThemeMode(previousMode);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--test-stalled-replacement") == 0) {
         const std::wstring readyName = widenUtf8(argv[2]);
@@ -9037,6 +9173,7 @@ int main(int argc, char** argv) {
     testSettingsXmlLaunchMode();
     testEdhm2dMigoto();
     testVrHeadsetDetection();
+    testControlRepaint();
     endFakes();
     SetEnvironmentVariableW(L"EDUP_FAKE_STEAM_LOG", nullptr);
 
