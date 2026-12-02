@@ -612,16 +612,17 @@ inline uint8_t uiLayerSeedWriterDroppedStencilMask(const UiDsEffect& writer, uin
 }
 
 // ClearDepthStencilView on the game's depth-stencil buffer: D3D11_CLEAR_DEPTH=1,
-// D3D11_CLEAR_STENCIL=2, D3D11_DSV_READ_ONLY_DEPTH=1, D3D11_DSV_READ_ONLY_STENCIL=2.
-// A clear that does not touch the depth plane preserves an unmodified depth seed.
-inline bool uiLayerSeedClearPreservesDepth(uint32_t clearFlags, uint32_t dsvFlags,
+// D3D11_CLEAR_STENCIL=2. Keyed on clearFlags alone: clearing a read-only plane is
+// invalid in D3D11 with unspecified driver behavior, so CLEAR_DEPTH always touches
+// depth and CLEAR_STENCIL always touches stencil regardless of DSV flags.
+inline bool uiLayerSeedClearPreservesDepth(uint32_t clearFlags,
                                            bool seededDepth, bool privateDepthWriteThisFrame) {
-    const bool clearsDepth = (clearFlags & 1u) != 0u && (dsvFlags & 1u) == 0u;
+    const bool clearsDepth = (clearFlags & 1u) != 0u;
     return !clearsDepth && seededDepth && !privateDepthWriteThisFrame;
 }
 
-inline bool uiLayerSeedClearTouchesStencil(uint32_t clearFlags, uint32_t dsvFlags) {
-    return (clearFlags & 2u) != 0u && (dsvFlags & 2u) == 0u;
+inline bool uiLayerSeedClearTouchesStencil(uint32_t clearFlags) {
+    return (clearFlags & 2u) != 0u;
 }
 
 // Incremental per-bit fallback stencil seeding: when a fresh layer keeps its depth

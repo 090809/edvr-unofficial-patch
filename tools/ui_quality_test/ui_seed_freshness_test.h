@@ -35,22 +35,18 @@ void testSeedWriterRule() {
           uiLayerSeedWriterDroppedStencilMask(depth, 0xFF, 0x81, true, false) == 0 &&
           uiLayerSeedWriterDroppedStencilMask(mixed, 0xFF, 0x81, true, false) == 0,
           "per-bit stencil drop invalidates only bits overlapping StencilWriteMask");
-    check(uiLayerSeedClearPreservesDepth(0, 0, true, false) &&
-          uiLayerSeedClearPreservesDepth(2, 0, true, false) &&
-          uiLayerSeedClearPreservesDepth(1, 1, true, false) &&
-          uiLayerSeedClearPreservesDepth(3, 1, true, false) &&
-          !uiLayerSeedClearPreservesDepth(1, 0, true, false) &&
-          !uiLayerSeedClearPreservesDepth(3, 0, true, false) &&
-          !uiLayerSeedClearPreservesDepth(2, 0, false, false) &&
-          !uiLayerSeedClearPreservesDepth(2, 0, true, true),
-          "depth-preserving clear predicate handles CLEAR_DEPTH, CLEAR_STENCIL, READ_ONLY_DEPTH, and private guard");
-    check(!uiLayerSeedClearTouchesStencil(0, 0) &&
-          !uiLayerSeedClearTouchesStencil(1, 0) &&
-          uiLayerSeedClearTouchesStencil(2, 0) &&
-          uiLayerSeedClearTouchesStencil(3, 0) &&
-          !uiLayerSeedClearTouchesStencil(2, 2) &&
-          !uiLayerSeedClearTouchesStencil(3, 2),
-          "stencil-touching clear predicate respects CLEAR_STENCIL and READ_ONLY_STENCIL");
+    check(uiLayerSeedClearPreservesDepth(0, true, false) &&
+          uiLayerSeedClearPreservesDepth(2, true, false) &&
+          !uiLayerSeedClearPreservesDepth(1, true, false) &&
+          !uiLayerSeedClearPreservesDepth(3, true, false) &&
+          !uiLayerSeedClearPreservesDepth(2, false, false) &&
+          !uiLayerSeedClearPreservesDepth(2, true, true),
+          "depth-preserving clear predicate keys on CLEAR_DEPTH, seededDepth, and private guard");
+    check(!uiLayerSeedClearTouchesStencil(0) &&
+          !uiLayerSeedClearTouchesStencil(1) &&
+          uiLayerSeedClearTouchesStencil(2) &&
+          uiLayerSeedClearTouchesStencil(3),
+          "stencil-touching clear predicate keys on CLEAR_STENCIL alone");
     UiLayerPrivateDepthGuard guard;
     check(guard.active(0) && !guard.active(71), "sequence zero/bootstrap remains conservative");
     guard.note(71, true);
@@ -304,11 +300,11 @@ struct FreshWorld {
     }
     void clear(unsigned game, UINT flags, uint32_t dsvFlags = 0) {
         const bool guardActive = privateDepthGuard.active(seq);
-        const bool touchesStencil = uiLayerSeedClearTouchesStencil(flags, dsvFlags);
+        const bool touchesStencil = uiLayerSeedClearTouchesStencil(flags);
         for (Cache& c : caches) {
             if (!c.seq || c.source != games[game].tex.Get()) continue;
             const bool preservesDepth = optimized && c.seq == seq &&
-                uiLayerSeedClearPreservesDepth(flags, dsvFlags, c.depth, guardActive);
+                uiLayerSeedClearPreservesDepth(flags, c.depth, guardActive);
             if (preservesDepth) {
                 if (touchesStencil) c.mask = 0;
                 ++preserved;
@@ -686,13 +682,23 @@ void testSeedFreshnessGpu(Gpu& g) {
         if (!guarded.seeder.usesSpecifiedStencilRef())
             check(guarded.depthKept == 1, "CLEAR_STENCIL repeat seed keeps depth on per-bit seeder");
     }
-    {   // CLEAR_DEPTH on a READ_ONLY_DEPTH view cannot touch depth -> depth seed preserved
+    {   // CLEAR_DEPTH on a READ_ONLY_DEPTH view is invalid in D3D11 -> conservatively invalidate and reseed
         FreshWorld baseline(g, false), guarded(g, true);
         check(baseline.consume(0, 0) && guarded.consume(0, 0), "read-only-depth clear initial seeds complete");
         baseline.clear(0, D3D11_CLEAR_DEPTH, D3D11_DSV_READ_ONLY_DEPTH);
         guarded.clear(0, D3D11_CLEAR_DEPTH, D3D11_DSV_READ_ONLY_DEPTH);
         check(baseline.consume(0, 0) && guarded.consume(0, 0), "read-only-depth clear follow-up consumers complete");
         compareFreshWorlds(baseline, guarded, 0, 0);
-        check(baseline.seeds == 2 && guarded.seeds == 1, "READ_ONLY_DEPTH clear preserves depth seed");
+        check(baseline.seeds == 2 && guarded.seeds == 2, "READ_ONLY_DEPTH clear falls back to full reseed");
+    }
+    {   // CLEAR_STENCIL on a READ_ONLY_STENCIL view is invalid in D3D11 -> conservatively drop stencil and reseed
+        FreshWorld baseline(g, false), guarded(g, true);
+        baseline.gameWriter(0, observed, writes[0]); guarded.gameWriter(0, observed, writes[0]);
+        check(baseline.consume(0, 0, 4) && guarded.consume(0, 0, 4), "read-only-stencil clear initial seeds complete");
+        baseline.clear(0, D3D11_CLEAR_STENCIL, D3D11_DSV_READ_ONLY_STENCIL);
+        guarded.clear(0, D3D11_CLEAR_STENCIL, D3D11_DSV_READ_ONLY_STENCIL);
+        check(baseline.consume(0, 0, 4) && guarded.consume(0, 0, 4), "read-only-stencil clear follow-up consumers complete");
+        compareFreshWorlds(baseline, guarded, 0, 0, 4);
+        check(baseline.seeds == 2 && guarded.seeds == 2, "READ_ONLY_STENCIL clear drops stencil and reseeds");
     }
 }

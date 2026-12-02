@@ -7904,10 +7904,8 @@ void uiLayerNoteDepthClear(void* dsv, uint32_t flags, float depth, uint8_t stenc
     if (!any && !g_seedCensus.enabled) return;
     ResourceInfo info;
     if (!bindingResolve(dsv, &info) || !info.resource) return;
-    D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
-    static_cast<ID3D11DepthStencilView*>(dsv)->GetDesc(&vd);
     const bool privateGuard = g_privateDepthGuard.active(g_lastRedirectSeq);
-    const bool touchesStencil = uiLayerSeedClearTouchesStencil(flags, vd.Flags);
+    const bool touchesStencil = uiLayerSeedClearTouchesStencil(flags);
     for (uint32_t eye = 0; eye < 2; ++eye) {
         Eye& e = g_eye[eye];
         for (LayerDs* l : {&e.ds, &e.hdrDs, &e.gDs}) {
@@ -7915,9 +7913,11 @@ void uiLayerNoteDepthClear(void* dsv, uint32_t flags, float depth, uint8_t stenc
             const bool matching = l->seq && l->source == info.resource;
             const bool matchingFresh = matching && l->seq == g_lastRedirectSeq;
             const bool preservesDepth = matchingFresh &&
-                uiLayerSeedClearPreservesDepth(flags, vd.Flags, l->seededDepth, privateGuard);
+                uiLayerSeedClearPreservesDepth(flags, l->seededDepth, privateGuard);
             const bool invalidated = matching && !preservesDepth;
             if (l != &e.gDs && g_seedCensus.matches(eye, hdr, info.resource)) {
+                D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+                static_cast<ID3D11DepthStencilView*>(dsv)->GetDesc(&vd);
                 DXGI_FORMAT tf, df, sf;
                 const bool hasStencil = dsFormats(vd.Format, &tf, &df, &sf) && sf != DXGI_FORMAT_UNKNOWN;
                 g_seedCensus.event(eye, hdr, g_lastRedirectSeq,
