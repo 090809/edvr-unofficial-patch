@@ -218,12 +218,12 @@ void pollTimingRing(ID3D11DeviceContext* ctx) {
     }
 }
 
-// Sample 1-in-16 frames keyed on eye == 0 so stereo eyes, VR world-route slot 2,
-// and single-eye flat frames each stay aligned to whole frames.
-uint32_t g_timingFrameSeq = 0;
+// Sample 1-in-16 frames: stereo eyes (0/1) advance on slot 0 so both eyes sample
+// the same frame; VR world-route slot 2 advances its own counter so on-foot layer-only
+// frames (no eye 0 call) still sample 1-in-16 (DlaaTimingSampler in dlaa.h).
+DlaaTimingSampler g_timingSampler;
 int acquireQuerySlot(ID3D11Device* dev, ID3D11DeviceContext* ctx, int eye) {
-    if (eye == 0) ++g_timingFrameSeq;
-    if (((g_timingFrameSeq - 1u) & 15u) != 0u) return -1;
+    if (!g_timingSampler.shouldSample(eye)) return -1;
     if (!ctx || !dev) return -1;
     if (!gpuTimingAccepts(ctx) && !gpuTimingBind(dev, ctx)) return -1;
     for (int i = 0; i < kQueryRing; ++i) {
@@ -797,6 +797,7 @@ void dlaaSetPreset(unsigned preset) {
 void dlaaReleaseForSwitch() {
 #ifdef EDVR_HAVE_NGX
     releaseFeatures();
+    g_timingSampler.reset();
     ++g_presetGen;
 #endif
 }
@@ -824,6 +825,7 @@ void dlaaShutdown() {
     releaseFeatures();
     if (g_exposureOne) { g_exposureOne->Release(); g_exposureOne = nullptr; }
     for (QuerySlot& q : g_qring) releaseQuerySlot(q);
+    g_timingSampler.reset();
     if (g_params) {
         NVSDK_NGX_D3D11_DestroyParameters(g_params);
         g_params = nullptr;
