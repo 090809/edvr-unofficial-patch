@@ -101,6 +101,11 @@ uint64_t g_uiLayerGateFrame = 0;    // frame boundaries the layer has seen: what
 uint32_t g_uiLayerTargetGen = 0;        // uiLayerTargetKind's cache: the Rtv0 binding generation it answered for (ui_layer.h reads it inline)
 int g_uiLayerTargetKindCache = 0;       // ...and the kind it answered
 uint64_t g_uiLayerNamedAt = ~0ull;  // the gate frame in which a draw last named the screen's source (never: ~0)
+bool g_uiLayerAnyTakenOrSeeded = false;
+bool g_uiLayerSeedCensusOn = false;
+bool g_uiLayerOtherCleanValid = false;
+uint32_t g_uiLayerOtherCleanRtvGen = 0;
+uint32_t g_uiLayerOtherCleanDsvGen = 0;
 }  // namespace detail
 
 namespace {
@@ -595,10 +600,12 @@ struct TargetCache {
 };
 TargetCache g_tc;
 // Forgets the cache entirely: the generation 0 and kind 0 a fresh TargetCache had.
+void refreshNoteOtherFastState();
 void targetCacheReset() {
     g_tc = TargetCache{};
     detail::g_uiLayerTargetGen = 0;
     detail::g_uiLayerTargetKindCache = 0;
+    detail::g_uiLayerOtherCleanValid = false;
 }
 
 // One decided draw at a time: forwardWithVerdict decides, then brackets each
@@ -1545,6 +1552,7 @@ bool ensureLayer(ID3D11Device* dev, Eye& e, uint32_t w, uint32_t h, int eye) {
     e.seq = 0;
     e.draws = 0;
     e.chainOpen = false;
+    refreshNoteOtherFastState();
     e.coveragePending = false;
     if (!dev || !w || !h ||
         !makeTarget(dev, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, &e.tex, &e.rtv, &e.srv))
@@ -1967,6 +1975,7 @@ bool releaseLayers() {
         e.w = e.h = e.basisW = e.basisH = 0;
         e.seq = 0;
         e.draws = 0;
+        refreshNoteOtherFastState();
         e.worldSeq = 0;
         e.screenTakenSeq = 0;
         e.chainOpen = false;
@@ -2896,6 +2905,7 @@ bool beginInner(ID3D11DeviceContext* ctx, int which) {
         e.target = g_draw.targetRes;
         e.chainOpen = false;  // the layer starts with a UI draw: no re-issue's HUD, no chain to follow
         e.coveragePending = false;
+        refreshNoteOtherFastState();
         ++g_win.clears;
     } else if (which == 0 && !g_draw.hdr && e.seq == g_draw.seq && e.coveragePending) {
         materializeDeferredCoverage(ctx, e, g_draw.eye, g_draw.seq);
@@ -3157,6 +3167,7 @@ bool beginInner(ID3D11DeviceContext* ctx, int which) {
                 if (g_draw.family == UiLayerFamily::kAfterUi) ++g_win.afterRefused;
                 return false;
             }
+            refreshNoteOtherFastState();
         }
         layerDsv = lds.dsv.Get();
         if (g_draw.ds.tests() && !g_draw.counted) ++g_win.dsTested;
@@ -3345,6 +3356,7 @@ bool beginInner(ID3D11DeviceContext* ctx, int which) {
     if (which == 1) ++g_win.multiplies;
     g_lastRedirectSeq = g_draw.seq;
     detail::g_uiLayerWatching = true;
+    refreshNoteOtherFastState();
     // Once per family: where its first draw landed and the cancel it took,
     // so a family placed in fixed clip space rather than through the eye's
     // projection (which the cancel would jitter) can be told on the flight.
@@ -4767,6 +4779,7 @@ bool rippleR1Allows(ID3D11DeviceContext* ctx);
 void uiLayerConfigure(Config& cfg) {
     detail::g_uiSeedDiagnostics = g_hdrDrawTimingOn;
     g_seedCensus.configure(g_hdrDrawTimingOn);
+    refreshNoteOtherFastState();
     // The fallback, for an ini with no such line (a hand-copied DLL over an old
     // file, a deleted line), is the shipped default: 100 since 2026-09-29. A line
     // that is present and not off/100/125/150/200 is refused below and reads as off.
@@ -7349,6 +7362,7 @@ void uiLayerCrispToneEnd(ID3D11DeviceContext* ctx) {
     }
     g_lastRedirectSeq = seq;
     detail::g_uiLayerWatching = true;
+    refreshNoteOtherFastState();
     ++g_win.hdrReissued;
     if (hadWeapons && e.wFires) {
         // The eye-frame's weapons composite, by kind: the matched difference, the plain add, or the plain add a matched frame fell back to. A frame that held a gunsight mark alone is the
@@ -7670,7 +7684,29 @@ bool resolveBoundDsv(void* view, ResourceInfo* info) {
 
 // A game draw that writes the depth target a seed copied, after the seed: the layer's copy is stale, and the next
 // tested draw seeds again. uiLayerNoteOther's first step, and the whole of uiLayerNoteSceneDraw (the flat profile).
+void refreshNoteOtherFastState() {
+    bool any = g_seedCensus.enabled;
+    if (!any && detail::g_uiLayerWatching) {
+        for (const Eye& e : g_eye) {
+            if (e.seq == g_lastRedirectSeq && e.draws) { any = true; break; }
+            if ((e.ds.seq == g_lastRedirectSeq && e.ds.source) ||
+                (e.hdrDs.seq == g_lastRedirectSeq && e.hdrDs.source) ||
+                (e.gDs.seq == g_lastRedirectSeq && e.gDs.source)) {
+                any = true;
+                break;
+            }
+        }
+    }
+    detail::g_uiLayerAnyTakenOrSeeded = any;
+    detail::g_uiLayerSeedCensusOn = g_seedCensus.enabled;
+    detail::g_uiLayerOtherCleanValid = false;
+}
+
+bool g_lastSeedWritersCleanDsv = false;
+
 void seedWritersCheck(ID3D11DeviceContext* ctx, uint32_t count, uint32_t instances, uint32_t verdict, char drawKind) {
+    bool cleanDsv = true;
+    bool invalidatedAny = false;
     for (uint32_t eye = 0; eye < 2; ++eye) {
         Eye& e = g_eye[eye];
         for (LayerDs* l : {&e.ds, &e.hdrDs, &e.gDs}) {
@@ -7687,6 +7723,7 @@ void seedWritersCheck(ID3D11DeviceContext* ctx, uint32_t count, uint32_t instanc
             const bool matchingFresh = freshCandidate && info.resource == l->source;
             const bool matchingDiagnostic = !glass && g_seedCensus.matches(eye, hdr, info.resource);
             if (!matchingFresh && !matchingDiagnostic) continue;
+            cleanDsv = false;
             ID3D11DepthStencilView* dsv = static_cast<ID3D11DepthStencilView*>(dsvView);
             UINT ref = 0;
             DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
@@ -7709,10 +7746,13 @@ void seedWritersCheck(ID3D11DeviceContext* ctx, uint32_t count, uint32_t instanc
                 l->seededMask = 0;
             } else if (invalidated) {
                 l->seq = 0;
+                invalidatedAny = true;
                 ++g_win.seedStale;
             }
         }
     }
+    if (invalidatedAny) refreshNoteOtherFastState();
+    g_lastSeedWritersCleanDsv = cleanDsv;
 }
 }  // namespace
 
@@ -7735,6 +7775,13 @@ bool uiLayerNoteOther(ID3D11DeviceContext* ctx, uint32_t count, bool verdictForw
         if (g_eye[e].seq == g_lastRedirectSeq && g_eye[e].draws) taken[e] = g_eye[e].target;
     }
     seedWritersCheck(ctx, count, instances, verdict, drawKind);
+    auto stampClean = [&]() {
+        if (count > 6 && g_lastSeedWritersCleanDsv && !g_seedCensus.enabled) {
+            detail::g_uiLayerOtherCleanRtvGen = bindingGeneration(BindSlot::Rtv0);
+            detail::g_uiLayerOtherCleanDsvGen = bindingGeneration(BindSlot::Dsv0);
+            detail::g_uiLayerOtherCleanValid = true;
+        }
+    };
     // The after-the-UI take belongs to fix.ui_quality: with it off and the weapons fire on, the 8-bit layer holds the weapons' light alone
     // and nothing the game draws later is taken into it. (The seed check above runs: the weapons' seeded depth goes stale all the same.)
     if (!detail::g_uiQualityLive) return false;
@@ -7772,7 +7819,7 @@ bool uiLayerNoteOther(ID3D11DeviceContext* ctx, uint32_t count, bool verdictForw
             }
         }
     }
-    if (!kind) return false;
+    if (!kind) { stampClean(); return false; }
     const uint64_t vs = bindingShaderHash(BindSlot::Vs), ps = bindingShaderHash(BindSlot::Ps);
     // Exclusion 1 (today's behaviour, unchanged): a draw that READS the
     // target is never taken -- it only stops seeing the UI in what it reads.
@@ -7788,6 +7835,7 @@ bool uiLayerNoteOther(ID3D11DeviceContext* ctx, uint32_t count, bool verdictForw
                                 uiLayerTargetKind() == 2, g_tc.info.resource)) {
             g_eye[takenEye].target = g_tc.info.resource;
             g_eye[takenEye].chainOpen = false;
+            refreshNoteOtherFastState();
             ++g_win.afterFollowed;
         }
         for (uint32_t i = 0; i < g_afterSeenCount; ++i) {
@@ -7900,6 +7948,7 @@ void uiLayerNoteDepthClear(void* dsv, uint32_t flags, float depth, uint8_t stenc
             if (invalidated) {
                 l->seq = 0;
                 ++g_win.seedStale;
+                refreshNoteOtherFastState();
             }
         }
     }
@@ -8259,6 +8308,7 @@ void uiLayerFrameBoundary(ID3D11DeviceContext* ctx) {
         if (!g_stoodDown) g_eyeStoodDown = false;
     }
     detail::g_uiLayerWatching = false;
+    refreshNoteOtherFastState();
     g_watchBudget = kWatchPerFrame;
     // A tonemap admission whose draw never issued (swallowed) does not
     // survive the frame.
@@ -8515,6 +8565,7 @@ void uiLayerDeviceReset() {
     g_dsvMemo = DsvResolveMemo{};  // the old device's views are gone; nothing resolved through them is kept
     detail::g_uiLayerRedirecting = false;
     detail::g_uiLayerWatching = false;
+    refreshNoteOtherFastState();
 }
 
 void uiLayerShutdown() {
@@ -8527,6 +8578,7 @@ void uiLayerShutdown() {
     g_hdrSeedActive = 0;
     g_seedCensus = UiSeedCensus{};
     g_dsvMemo = DsvResolveMemo{};
+    refreshNoteOtherFastState();
     detail::g_uiSeedDiagnostics = false;
     if (g_draw.active) releaseSaved();
     g_draw = Draw{};
