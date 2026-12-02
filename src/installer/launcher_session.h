@@ -81,6 +81,8 @@ inline constexpr const char* kEdhmInterferenceWarning =
 enum class PayloadState { Loading, Ready, None };
 enum class CheckState { NotYet, Checking, UpToDate, Available, Refused, Skipped };
 
+using PreparePlaySettings = std::function<bool(std::string*, std::function<void(bool)>*)>;
+
 struct SessionEnv {
     LauncherRoots roots;
     std::wstring payloadDir;       // --payload, or empty
@@ -103,6 +105,7 @@ struct SessionEnv {
     // The window's side. `post` runs a job on the window's thread.
     std::function<void(std::function<void()>)> post;
     std::function<void()> changed;          // state moved: repaint, re-enable
+    std::function<bool()> canBeginUpdate;    // allow the window to protect an open settings draft
     std::function<bool()> payloadSwitched;  // true when install succeeded, was already current, or was declined
     std::function<void()> closeWindow;      // the new launcher is running: this one is done
     // The game started (true) or is over (false), on every route. The window is minimised while the game
@@ -177,7 +180,8 @@ public:
     bool standInForEdLaunch(const std::wstring& gameDir, bool on, bool vr, std::string* error);
     void beginPlay(const std::wstring& source, const std::wstring& gameDir, bool vr, bool elevated,
                    const RouteOps& ops, const WatchNames& names, const WatchTiming& timing,
-                   const std::function<bool()>& confirmPlay = {});
+                   const std::function<bool()>& confirmPlay = {},
+                   const PreparePlaySettings& prepareSettings = {});
     bool playing() const { return playing_; }
     const std::string& playLine() const { return playLine_; }
 
@@ -263,9 +267,10 @@ private:
     // while direct launch is on, so an unset mode skips the Settings.xml write rather than failing.
     void startRouteAndWatch(const std::wstring& source, const std::wstring& gameDir, bool vr, bool elevated,
                             const RouteOps& ops, const WatchNames& names, const WatchTiming& timing,
-                            const std::string& startLine, bool direct = false, bool allowUnsetVrMode = false);
+                            const std::string& startLine, bool direct = false, bool allowUnsetVrMode = false,
+                            const PreparePlaySettings& prepareSettings = {});
     void beginDirectPlay(const std::wstring& source, const std::wstring& gameDir, bool vr, const RouteOps& ops,
-                         const WatchNames& names, const WatchTiming& timing);
+                         const WatchNames& names, const WatchTiming& timing, const PreparePlaySettings& prepareSettings);
     // Posts `ask` to the window's thread and waits for it from the worker. False when it was cancelled or
     // the session is closing. The answers travel in shared state, so a worker that gives up leaves nothing dangling.
     struct Asked;

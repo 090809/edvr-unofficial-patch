@@ -1297,7 +1297,7 @@ void drawComboItem(const DRAWITEMSTRUCT* item, UINT dpi) {
     rc.left += dp(10, dpi);
     rc.right -= dp(6, dpi);
     drawText(item->hDC, comboItemText(item->hwndItem, item->itemID), rc, fonts().body, t.text,
-             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
 int textHeightPx(HFONT font) {

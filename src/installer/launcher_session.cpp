@@ -282,6 +282,7 @@ void LauncherSession::updateFailed(const std::string& why) {
 
 void LauncherSession::beginUpdate() {
     if (checkState_ != CheckState::Available || updating_ || applying_ || managedConfirmation_) return;
+    if (env_.canBeginUpdate && !env_.canBeginUpdate()) return;
     const UpdateCheck check = check_;
     // The check compares the running executable's digest to the signed release.
     const bool selfUpdate = check.launcherNeedsUpdate && env_.roots.canonical &&
@@ -653,8 +654,9 @@ bool LauncherSession::standInForEdLaunch(const std::wstring& gameDir, bool on, b
 
 void LauncherSession::beginPlay(const std::wstring& source, const std::wstring& gameDir, bool vr, bool elevated,
                                 const RouteOps& ops, const WatchNames& names, const WatchTiming& timing,
-                                const std::function<bool()>& confirmPlay) {
-    if (playing_ || applying_) return;
+                                const std::function<bool()>& confirmPlay,
+                                const PreparePlaySettings& prepareSettings) {
+    if (playing_ || applying_ || updating_) return;
     if (elevated) {
         playLine_ = elevatedRefusal();
         changed();
@@ -671,8 +673,9 @@ void LauncherSession::beginPlay(const std::wstring& source, const std::wstring& 
         }
     }
     if (confirmPlay && !confirmPlay()) return;
+    if (playing_ || applying_ || updating_) return;
     if (direct) {
-        beginDirectPlay(source, gameDir, vr, ops, names, timing);
+        beginDirectPlay(source, gameDir, vr, ops, names, timing, prepareSettings);
         return;
     }
     if (epicDirect) {
@@ -683,12 +686,14 @@ void LauncherSession::beginPlay(const std::wstring& source, const std::wstring& 
             return;
         }
     }
-    startRouteAndWatch(source, gameDir, vr, elevated, ops, names, timing, "Starting Elite...", epicDirect);
+    startRouteAndWatch(source, gameDir, vr, elevated, ops, names, timing, "Starting Elite...", epicDirect,
+                       false, prepareSettings);
 }
 
 void LauncherSession::startRouteAndWatch(const std::wstring& source, const std::wstring& gameDir, bool vr, bool elevated,
                                          const RouteOps& ops, const WatchNames& names, const WatchTiming& timing,
-                                         const std::string& startLine, bool direct, bool allowUnsetVrMode) {
+                                         const std::string& startLine, bool direct, bool allowUnsetVrMode,
+                                         const PreparePlaySettings& prepareSettings) {
     const LaunchRoute route = routeFor(source, gameDir, vr, nullptr, direct);
     std::string error;
     if (elevated) {
@@ -719,12 +724,21 @@ void LauncherSession::startRouteAndWatch(const std::wstring& source, const std::
         }
         preparedMode = true;
     }
+    std::function<void(bool)> finishSettings;
+    if (prepareSettings && !prepareSettings(&error, &finishSettings)) {
+        if (preparedMode && env_.restoreLaunchMode) env_.restoreLaunchMode();
+        playLine_ = error.empty() ? "Could not apply the settings preset." : error;
+        changed();
+        return;
+    }
     if (!startRoute(route, ops, elevated, &error)) {
+        if (finishSettings) finishSettings(false);
         if (preparedMode && env_.restoreLaunchMode) env_.restoreLaunchMode();
         playLine_ = error;
         changed();
         return;
     }
+    if (finishSettings) finishSettings(true);
     // Every start remembers its install. Mode is remembered whenever the route carries a mode flag
     // or Settings.xml was updated for the chosen mode.
     const bool modeApplied = routeCarriesMode || (static_cast<bool>(env_.prepareLaunchMode) && !skipUnsetVr);
@@ -810,7 +824,8 @@ std::shared_ptr<LauncherSession::Asked> LauncherSession::askOnWindow(const std::
 }
 
 void LauncherSession::beginDirectPlay(const std::wstring& source, const std::wstring& gameDir, bool vr, const RouteOps& ops,
-                                      const WatchNames& names, const WatchTiming& timing) {
+                                      const WatchNames& names, const WatchTiming& timing,
+                                      const PreparePlaySettings& prepareSettings) {
     rememberPlay(gameDir, vr ? "vr" : "flat");
     playing_ = true;
     gameStarted_ = false;
@@ -818,7 +833,7 @@ void LauncherSession::beginDirectPlay(const std::wstring& source, const std::wst
     changed();
     const std::string base = env_.frontierBase.empty() ? std::string(kFrontierApiBase) : env_.frontierBase;
     const bool frontierStore = _wcsicmp(source.c_str(), L"Steam") != 0 || steamFrontierLogin();
-    spawn([this, source, gameDir, vr, ops, names, timing, base, frontierStore]() {
+    spawn([this, source, gameDir, vr, ops, names, timing, base, frontierStore, prepareSettings]() {
         std::unique_ptr<HttpClient> http = makeHttp();
         DirectEnv direct;
         direct.http = http.get();
@@ -870,11 +885,11 @@ void LauncherSession::beginDirectPlay(const std::wstring& source, const std::wst
         if (cancel_) return;  // the window is closing
 
         // Whatever went wrong, the game is not running yet: the install's own route is the way on.
-        auto fallBack = [this, source, gameDir, vr, ops, names, timing, frontierStore](const std::string& reason) {
-            post([this, source, gameDir, vr, ops, names, timing, reason, frontierStore]() {
+        auto fallBack = [this, source, gameDir, vr, ops, names, timing, frontierStore, prepareSettings](const std::string& reason) {
+            post([this, source, gameDir, vr, ops, names, timing, reason, frontierStore, prepareSettings]() {
                 playing_ = false;
                 startRouteAndWatch(source, gameDir, vr, false, ops, names, timing,
-                                   fallbackLine(reason, frontierStore), false, true);
+                                   fallbackLine(reason, frontierStore), false, true, prepareSettings);
             });
         };
         if (!plan.start && plan.stopped) {
@@ -891,17 +906,29 @@ void LauncherSession::beginDirectPlay(const std::wstring& source, const std::wst
             fallBack(plan.reason);
             return;
         }
+        std::function<void(bool)> finishSettings;
+        std::string error;
+        if (prepareSettings && !prepareSettings(&error, &finishSettings)) {
+            post([this, error]() {
+                playing_ = false;
+                playLine_ = error.empty() ? "Could not apply the settings preset." : error;
+                changed();
+            });
+            return;
+        }
         const GameStarter start = env_.startGame ? env_.startGame : GameStarter(startGameProcess);
         HANDLE process = nullptr;
-        {
+        if (!cancel_) {
             // Only a Steam install's game gets Steam's app id, and only for its own start: the process's
             // environment is put back straight after, so the next start from this window does not inherit it.
             std::unique_ptr<ScopedEnvironmentVariable> appId;
             if (plan.steamAppId) appId.reset(new ScopedEnvironmentVariable(L"SteamAppId", kSteamAppId));
             process = start(plan.exe, plan.args, plan.workDir);
         }
+        if (finishSettings) finishSettings(process != nullptr);
         plan = DirectPlan();  // the tokens are not needed again
         if (!process) {
+            if (cancel_) return;
             fallBack("Elite could not be started directly");
             return;
         }

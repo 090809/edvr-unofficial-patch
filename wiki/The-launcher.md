@@ -12,7 +12,17 @@ With direct launch turned on, described below, it also signs in to Frontier at `
 
 Play starts Elite through Steam, Epic, or Frontier's launcher, and waits until the game exits. It closes the Frontier launcher window left behind. While you play, the launcher sits minimised on the taskbar and returns when Elite exits. **Close after start** closes the launcher once Elite is running.
 
-In **Launch Mode**, select **VR** or **FLAT**, then press **Play**. If your install includes only one mode, the launcher selects it. **VR 3D mode** appears when **VR** is selected on a route that writes `Settings.xml`, and the **Settings** tab follows the selected mode.
+In **Launch Mode**, select **VR** or **FLAT**, choose a settings preset, then press **Play**. If your install includes only one mode, the launcher selects it. **VR 3D mode** appears when **VR** is selected on a route that writes `Settings.xml`, and the **Settings** tab follows the selected mode.
+
+**Default** uses that mode's usual settings and writes edits immediately — reaching Elite within a second while **Default** is active (or saving straight to your preserved **Default** while a named preset is active, ready for your next **Play** with **Default**). Named presets edit in a draft until you save them:
+
+- **Save changes** updates the selected named preset.
+- **Save as new** saves a copy under **New name** (from **Default** or from a named preset draft), preserves the original, and selects the new preset.
+- **Discard changes** reverts unsaved edits on a named preset.
+
+VR and FLAT each keep their own preset list. Press **Play** to apply the selected preset and start Elite. Removing a preset leaves the live game configuration alone; choose **Default** and press **Play** to restore your usual settings. If you edit settings in the in-game F8 menu while a named preset is active, the next **Play** detects those changes and asks whether to save them back to that preset, discard them, or cancel launch. Starting Elite outside the launcher uses the last settings applied for that mode.
+
+If your flat install has no `edup-flat.ini` of its own, it keeps following `edup.ini` unless a named VR preset is currently active. Launching flat (through **Play** or `--headless --novr`) while a named VR preset is active creates `edup-flat.ini` seeded from VR's **Default** so flat does not inherit the VR preset; once created, flat uses `edup-flat.ini` instead of following `edup.ini`.
 
 It reopens on the install you last pressed Play for.
 

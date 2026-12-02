@@ -376,10 +376,38 @@ follows the same split for every operation:
 
 The second tab is every ED-UP setting, with what it does, the value it ships
 with, and the range it will accept — edited there instead of in Notepad.
-Changes are written straight into `edvr.ini` (or `edvr-flat.ini` when the Flat
-selector is set), keeping its layout and comments, and the game re-reads that
-file about once a second, so there is no Apply button: the change is live by
-the time the mouse is up.
+Changes to **Default** are written straight into `edup.ini` (or `edup-flat.ini`
+when **FLAT** is selected), keeping its layout and comments, and the game
+re-reads that file about once a second, so when **Default** is active there is
+no Apply button: the change is live by the time the mouse is up.
+
+### Saved settings presets
+
+The launcher adds per-mode saved presets (`presets\vr\preset-<name>.ini` and
+`presets\flat\preset-<name>.ini` under the install's settings folder):
+
+- **Default stays live.** Editing **Default** writes immediately — directly to
+  the live `edup.ini` / `edup-flat.ini` while **Default** is active, or to the
+  preserved `presets\<mode>\default.ini` snapshot while a named preset is
+  active (applied the next time you press **Play** with **Default**).
+- **Named presets edit in a draft.** Edits to a named preset stay in memory
+  until you click **Save changes**, **Save as new**, or **Discard changes**.
+- **In-game edits are protected.** When a named preset is activated on **Play**,
+  the launcher records its name (`presets\<mode>\active.txt`) and the applied
+  INI (`presets\<mode>\active.ini`). Before the next **Play** replaces the live
+  INI (whether replaying the same preset, switching presets, or returning to
+  **Default**), it compares the live file against `active.ini` (ignoring
+  installer-managed `advanced.real_dll` updates). If you made edits in the
+  in-game F8 menu, **Play** prompts you to save them back to the active preset,
+  discard them, or cancel launch.
+- **Headless flat isolation.** A flat install with no `edup-flat.ini` normally
+  follows `edup.ini`. Both **Play** in **FLAT** (on **Default**) and headless
+  `--novr` launches leave `edup-flat.ini` absent unless a named VR preset is
+  currently active (`presets\vr\active.txt` + `presets\vr\default.ini`). Only
+  in that case does ED-UP create `edup-flat.ini` seeded from VR's preserved
+  `default.ini` (keeping `advanced.real_dll` inherited) so flat does not pick
+  up the active VR preset; once `edup-flat.ini` exists, flat reads it directly
+  instead of following `edup.ini`.
 
 **Under each control, one line: the word it is set to, and one link.** A switch
 shows a position, not a word, and nothing else on the row says that on writes
