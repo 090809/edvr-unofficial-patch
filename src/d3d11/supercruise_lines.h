@@ -48,4 +48,10 @@ constexpr uint64_t kUiPsSpaceDust = 0xDBF1725726018F52ull;
 constexpr uint64_t kVsNormalSpaceDust = 0xE904D334BC8B11EAull;
 constexpr uint64_t kPsNormalSpaceDust = 0x095030F27D2C362Aull;
 
+// EDHM 2DMigoto patches the dust shaders. The normal-space VS is replaced
+// (colours and speck length come from its t120 constants) while its PS and the
+// supercruise VS are unchanged; only the supercruise PS is replaced.
+constexpr uint64_t kVsNormalSpaceDustEdhm = 0x7F894EB5B6BA82A1ull;
+constexpr uint64_t kPsSpaceDustEdhm = 0xCB7AF179DF4E6A60ull;
+
 }  // namespace edvr
