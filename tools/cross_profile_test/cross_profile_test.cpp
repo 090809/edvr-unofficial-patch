@@ -92,21 +92,8 @@ int main(int argc, char** argv) {
     check(g_sites[static_cast<size_t>(Site::FlatPsConstantBuffers)].calls.load() == 130, "every one of 130 calls is counted");
     check(timed == 3, "three of 130 calls are timed: the first and every 64th after it");
 
-    // Build 5, item 7: the plain-count begin, which the PS constant-buffer site uses. On one thread the count equals the calls and the sampling is begin()'s.
-    resetCounters();
-    int timedPlain = 0;
-    for (int i = 0; i < 130; ++i) {
-        Probe p = enterSitePlainCount(Site::FlatPsConstantBuffers, true);
-        if (p.timed()) ++timedPlain;
-        p.stop();
-    }
-    check(g_sites[static_cast<size_t>(Site::FlatPsConstantBuffers)].calls.load() == 130, "the plain-count begin counts every one of 130 calls on one thread");
-    check(timedPlain == 3, "the plain-count begin samples the first and every 64th call, as begin does");
-    resetCounters();
-    for (int i = 0; i < 5; ++i) enterSitePlainCount(Site::FlatPsConstantBuffers, false).stop();
-    check(g_sites[static_cast<size_t>(Site::FlatPsConstantBuffers)].calls.load() == 0, "an active call counts nothing through the plain-count begin either");
     {
-        // The source pin: the one hot site counts plainly, and no other site does.
+        // The source pin: the one hot site is counted (no QPC timing) via countSitePlain, and no other site uses it.
         const std::string vs = readSource("src/d3d11/vscreen.cpp");
         check(!vs.empty(), "src/d3d11/vscreen.cpp is readable from the repo root");
         check(countOf(vs, "cross_profile::countSitePlain(cross_profile::Site::FlatPsConstantBuffers, true);") == 1 &&
