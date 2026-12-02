@@ -29760,13 +29760,19 @@ const F44Tag* tagOf(uint32_t s) {
 // The hint records, then (full) every record; under SEH: a mapping that is not what the pool's size says faults here, not in the game.
 __declspec(noinline) uint32_t scanGuarded(const uint8_t* base, uint32_t bytes, const uint32_t* wants, uint32_t nWants, const uint32_t* hints,
                                           uint32_t nHints, bool full, drawtag::Hit* hits, uint32_t maxHits, bool* fault) noexcept {
+    // kRecordStride (336) and kPositionOffset (16) are multiples of 16, so 16-byte aligned base keeps every record position 16-byte aligned.
+    const bool alignedSse41 = drawtag::cpuHasSse41() && ((reinterpret_cast<uintptr_t>(base) & 15u) == 0);
     uint32_t n = 0;
     __try {
         if (full) {
-            n = drawtag::scanRecords(base, bytes, wants, nWants, hits, maxHits, drawtag::streamLoad16);
+            n = alignedSse41 ? drawtag::scanRecords(base, bytes, wants, nWants, hits, maxHits, drawtag::streamLoad16Aligned)
+                             : drawtag::scanRecords(base, bytes, wants, nWants, hits, maxHits, drawtag::plainLoad16);
+        } else if (alignedSse41) {
+            for (uint32_t i = 0; i < nHints && n < maxHits; ++i)
+                if (drawtag::checkRecord(base, bytes, hints[i], wants, nWants, hits[n], drawtag::streamLoad16Aligned)) ++n;
         } else {
             for (uint32_t i = 0; i < nHints && n < maxHits; ++i)
-                if (drawtag::checkRecord(base, bytes, hints[i], wants, nWants, hits[n], drawtag::streamLoad16)) ++n;
+                if (drawtag::checkRecord(base, bytes, hints[i], wants, nWants, hits[n], drawtag::plainLoad16)) ++n;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *fault = true;
@@ -29803,8 +29809,9 @@ __declspec(noinline) bool readRecordHeadGuarded(const uint8_t* base, uint32_t by
 __declspec(noinline) bool readRecordWordsGuarded(const uint8_t* base, uint32_t bytes, uint32_t index, uint32_t out[84]) noexcept {
     const uint64_t at = static_cast<uint64_t>(index) * drawtag::kRecordStride;
     if (!base || at + 336u > bytes) return false;
+    const bool sse41 = drawtag::cpuHasSse41();
     __try {
-        for (uint32_t i = 0; i < 21; ++i) drawtag::streamLoad16(base + at + 16u * i, out + 4u * i);
+        drawtag::streamCopy(reinterpret_cast<uint8_t*>(out), base + at, 336u, sse41);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -31194,10 +31201,9 @@ bool heldRecord(int e, uint32_t rec, uint32_t frame) {
 
 // F63: the instance stream's CPU shadow. The window copy, before the real Unmap: streaming loads (write-combined memory), under SEH.
 __declspec(noinline) bool streamCopyGuarded(uint32_t* dst, const uint8_t* src, uint32_t bytes) noexcept {
+    const bool sse41 = drawtag::cpuHasSse41();
     __try {
-        uint32_t at = 0;
-        for (; at + 16 <= bytes; at += 16) drawtag::streamLoad16(src + at, dst + at / 4);
-        if (at < bytes) std::memcpy(reinterpret_cast<uint8_t*>(dst) + at, src + at, bytes - at);
+        drawtag::streamCopy(reinterpret_cast<uint8_t*>(dst), src, bytes, sse41);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -34853,13 +34859,18 @@ void f85Report(uint64_t nowMs, bool fold, uint32_t windowSecs, bool detailLog, b
 // the sentinel scan; a hit is added as a find like a tagged one, with the published tag's sentinel.
 __declspec(noinline) uint32_t scanValuesGuarded(const uint8_t* base, uint32_t bytes, const nofoot::f85::ValueTarget* t, uint32_t n, const uint32_t* hints, uint32_t nHints,
                                                 bool full, nofoot::f85::ValueHit* hits, uint32_t maxHits, bool* fault) noexcept {
+    const bool alignedSse41 = drawtag::cpuHasSse41() && ((reinterpret_cast<uintptr_t>(base) & 15u) == 0);
     uint32_t c = 0;
     __try {
         if (full) {
-            c = nofoot::f85::scanRecordsValue(base, bytes, t, n, hits, maxHits, drawtag::streamLoad16);
+            c = alignedSse41 ? nofoot::f85::scanRecordsValue(base, bytes, t, n, hits, maxHits, drawtag::streamLoad16Aligned)
+                             : nofoot::f85::scanRecordsValue(base, bytes, t, n, hits, maxHits, drawtag::plainLoad16);
+        } else if (alignedSse41) {
+            for (uint32_t i = 0; i < nHints && c < maxHits; ++i)
+                if (nofoot::f85::checkRecordValue(base, bytes, hints[i], t, n, hits[c], drawtag::streamLoad16Aligned)) ++c;
         } else {
             for (uint32_t i = 0; i < nHints && c < maxHits; ++i)
-                if (nofoot::f85::checkRecordValue(base, bytes, hints[i], t, n, hits[c], drawtag::streamLoad16)) ++c;
+                if (nofoot::f85::checkRecordValue(base, bytes, hints[i], t, n, hits[c], drawtag::plainLoad16)) ++c;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *fault = true;
