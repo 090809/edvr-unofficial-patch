@@ -9009,6 +9009,32 @@ void FlatRuntimeDrawScope::beginActualDraw(ID3D11Buffer* indirectArgs,UINT indir
     state().weaponFootprint.beginActualDraw(ctx,state().prefix.frame,weaponFootprintSeq,
         weaponDrawKind,weaponDrawCount,actualStart,actualBase,weaponDrawInstances,
         weaponDrawStartInstance,indirectArgs,indirectOffset);
+    // Normal-space dust appearance (live [fix] keys), same as vscreen.cpp observedDraw: gain adds additive copies, offset copy adds one small viewport-offset copy.
+    if(uiTaken && flatUiLayerDecidedNormalDust() && weaponDrawKind == 'N' && ctx) {
+        Config& cfg = Config::get();
+        const float gain = cfg.getFloat("fix.normal_space_dust_gain", 1.0f);
+        const float offsetCopy = cfg.getFloat("fix.normal_space_dust_offset_copy", 0.0f);
+        const int extra = gain > 1.0f ? static_cast<int>(std::lround(gain)) - 1 : 0;
+        if (extra > 0 || offsetCopy > 0.0f) {
+            FlatComputeInternalScope internal;
+            for (int i = 0; i < extra; ++i)
+                ctx->DrawInstanced(weaponDrawCount, weaponDrawInstances, static_cast<UINT>(actualStart), weaponDrawStartInstance);
+            if (offsetCopy > 0.0f) {
+                UINT vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+                D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+                ctx->RSGetViewports(&vpCount, vps);
+                D3D11_VIEWPORT shifted[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+                for (UINT i = 0; i < vpCount; ++i) {
+                    shifted[i] = vps[i];
+                    shifted[i].TopLeftX += offsetCopy * 2.0f;
+                    shifted[i].TopLeftY += offsetCopy;
+                }
+                ctx->RSSetViewports(vpCount, shifted);
+                ctx->DrawInstanced(weaponDrawCount, weaponDrawInstances, static_cast<UINT>(actualStart), weaponDrawStartInstance);
+                ctx->RSSetViewports(vpCount, vps);
+            }
+        }
+    }
 }
 void FlatRuntimeDrawScope::endActualDraw() {
     flatcpu::Scope callbacks(flatcpu::kIssueCallbacks,ctx!=nullptr);
