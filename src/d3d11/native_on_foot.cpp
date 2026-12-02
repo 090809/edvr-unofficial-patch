@@ -37105,20 +37105,38 @@ std::string nativeOnFootMenuInputEnd(){
     return nofoot::menu_input::attachSurface(nofoot::menu_input::attachBridge(input,bridge),g_menuSurface.close());
 }
 
-void nativeOnFootMarkerProbeMap(ID3D11Resource* res, void* data, int mapType) {
+void nativeOnFootMarkerProbeMap(ID3D11Resource* res, void* data, int mapType,
+                                bool bufferDescKnown, uint32_t bufferBytes, uint32_t bufferStride) {
     if (!res || !data) return;
     if (nativeOnFootMarkerMeasure()) f44::v2Map(res, data, g_f44Frame.load(std::memory_order_relaxed));   // F57 part 2: a tracked b1's Map version (F100: the probe key alone)
+    // Reuse hookedMap's MapMemo description when provided (bufferDescKnown == true:
+    // bufferBytes > 0 iff res is an ID3D11Buffer, with its ByteWidth and StructureByteStride)
+    // instead of repeating GetType() + GetDesc() on every watched buffer Map.
+    bool descQueried = bufferDescKnown;
+    bool isBuf = bufferDescKnown && bufferBytes > 0;
+    uint32_t byteWidth = bufferBytes;
+    uint32_t stride = bufferStride;
+    auto ensureDesc = [&] {
+        if (descQueried) return;
+        descQueried = true;
+        D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+        res->GetType(&dim);
+        if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+            D3D11_BUFFER_DESC d{};
+            static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
+            isBuf = true;
+            byteWidth = d.ByteWidth;
+            stride = d.StructureByteStride;
+        }
+    };
     // F63: the marker composite draws' instance stream (learned with the fix key on): the mapped pointer and type; the window copy is taken
     // before the real Unmap. Still a buffer? (The address may have been re-used since it was learned.)
     if (static_cast<const void*>(res) == f44::g_stream.res) {
-        D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-        res->GetType(&dim);
-        D3D11_BUFFER_DESC d{};
-        if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
-        if (dim != D3D11_RESOURCE_DIMENSION_BUFFER || d.ByteWidth < drawtag::kStreamStride) {
+        ensureDesc();
+        if (!isBuf || byteWidth < drawtag::kStreamStride) {
             f44::g_stream = f44::StreamShadow{};
         } else {
-            f44::g_stream.bytes = d.ByteWidth;
+            f44::g_stream.bytes = byteWidth;
             f44::g_stream.mapped = data;
             f44::g_stream.mapType = mapType;
         }
@@ -37126,27 +37144,21 @@ void nativeOnFootMarkerProbeMap(ID3D11Resource* res, void* data, int mapType) {
     // F152: a shadowed scene constants buffer (b1): the mapped pointer; the rows are copied at the Unmap. Still a buffer big enough to hold rows 270..275?
     for (f44::Cb1Shadow& s : f44::g_cb1Shadow) {
         if (s.res != res) continue;
-        D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-        res->GetType(&dim);
-        D3D11_BUFFER_DESC d{};
-        if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
-        s.bytes = d.ByteWidth;
+        ensureDesc();
+        s.bytes = byteWidth;
         s.valid = false;
-        s.mapped = dim == D3D11_RESOURCE_DIMENSION_BUFFER && d.ByteWidth >= nofoot::f152::kRowsOffset + nofoot::f152::kRowsBytes ? data : nullptr;
+        s.mapped = isBuf && byteWidth >= nofoot::f152::kRowsOffset + nofoot::f152::kRowsBytes ? data : nullptr;
         break;
     }
     // F47: a shadowed marker composite b0: the mapped pointer (the copy is taken before the real Unmap). Still a buffer of its size?
     for (f44::CbShadow& s : f44::g_cbShadow) {
         if (s.res != res) continue;
-        D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-        res->GetType(&dim);
-        D3D11_BUFFER_DESC d{};
-        if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
-        if (dim != D3D11_RESOURCE_DIMENSION_BUFFER || d.ByteWidth < f44::kCb0ShadowBytes) {
+        ensureDesc();
+        if (!isBuf || byteWidth < f44::kCb0ShadowBytes) {
             s = f44::CbShadow{};
             break;
         }
-        s.bytes = d.ByteWidth;
+        s.bytes = byteWidth;
         s.mapped = data;
         s.valid = false;
         break;
@@ -37154,16 +37166,13 @@ void nativeOnFootMarkerProbeMap(ID3D11Resource* res, void* data, int mapType) {
     for (f44::Pool& p : f44::g_pools) {
         if (p.res != res) continue;
         // The game's live resource here: still a structured buffer of stride 336? (The address may have been re-used since it was learned.)
-        D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-        res->GetType(&dim);
-        D3D11_BUFFER_DESC d{};
-        if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
-        if (dim != D3D11_RESOURCE_DIMENSION_BUFFER || d.StructureByteStride != drawtag::kRecordStride || !d.ByteWidth) {
+        ensureDesc();
+        if (!isBuf || stride != drawtag::kRecordStride || !byteWidth) {
             p = f44::Pool{};
             f44::refuse(f44::kPoolChanged);
             return;
         }
-        p.bytes = d.ByteWidth;
+        p.bytes = byteWidth;
         p.mapped = data;
         p.mapType = mapType;
         if (mapType == D3D11_MAP_WRITE_DISCARD) ++f44::g_win.mapDiscard;
