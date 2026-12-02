@@ -1,5 +1,6 @@
 #include "vscreen.h"
 #include "gpu_timing.h"
+#include "gpu_query_count.h"
 #include "optimized_station.h"   // the station's sun skip while sealed (optimized_station.cpp)
 #include "desktop_window.h"      // visual.desktop_window: Elite's draws into the swap chain's buffer are skipped while the eye image is drawn there
 #include "station_draw_mask.h"   // the flat sun draw issued with every write masked (built 2026-10-21)
@@ -7565,6 +7566,7 @@ void vScreenFrameBoundary() {
             s->voidFrameMin == 0xFFFFFFFFu ? 0u : s->voidFrameMin, s->voidFrameMax,
             windowFrames, s->eyeDrawsWindowMax, s->eyeDrawsMax,
             windowFrames, static_cast<uint32_t>(windowMs), windowFps);
+        if (runtimeScopeIncludesFlat()) flatRuntimeLogReplayQueryStats("window", windowFrames, true);
 
         // A LINE OF ITS OWN, not a tail on the one above.
         //
@@ -7875,7 +7877,31 @@ void installVScreenFixes(ID3D11Device* device, HookMode mode) {
 
     // The measured owner path supplies the canonical context and actual OS
     // thread. Timing failure never prevents installing the rendering fixes.
-    gpuTimingBind(device, ctx);
+    // Bypass hookedBegin/hookedEnd for ED-UP's own timing queries so they do not pay flat replay
+    // query observation overhead in Both-scope VR installs (issue #285), while keeping gpuQueryNoteEnd().
+    GpuSpanD3D11Ops timingOps{};
+    timingOps.user = ctx;
+    timingOps.createQuery = [](void*, ID3D11Device* d, const D3D11_QUERY_DESC* desc, ID3D11Query** out) -> HRESULT {
+        return d->CreateQuery(desc, out);
+    };
+    timingOps.begin = [](void* u, ID3D11DeviceContext* c, ID3D11Asynchronous* q) -> HRESULT {
+        State* st = g_state;
+        if (st && st->realBegin && c == u) st->realBegin(c, q);
+        else c->Begin(q);
+        return S_OK;
+    };
+    timingOps.end = [](void* u, ID3D11DeviceContext* c, ID3D11Asynchronous* q) -> HRESULT {
+        gpuQueryNoteEnd();
+        State* st = g_state;
+        if (st && st->realEnd && c == u) st->realEnd(c, q);
+        else c->End(q);
+        return S_OK;
+    };
+    timingOps.getData = [](void*, ID3D11DeviceContext* c, ID3D11Asynchronous* q, void* p, UINT n, UINT flags) -> HRESULT {
+        return c->GetData(q, p, n, flags);
+    };
+    timingOps.releaseQuery = [](void*, ID3D11Query* q) noexcept { q->Release(); };
+    gpuTimingBind(device, ctx, timingOps);
     gpuFrameBind(device, ctx, cfg.getBool("advanced.app_gpu_timing", false));
 
     g_state = new State();
@@ -8290,6 +8316,7 @@ void shutdownVScreenFixes() {
     schedulerStackProbeShutdown();
     depthProbeShutdown();
     sharpenPassShutdown();
+    if (runtimeScopeIncludesFlat()) flatRuntimeLogReplayQueryStats("shutdown", 0, false);
     g_state->hook.uninstall();
     // After the hooks come off. This one is reached only through the draw
     // thunks (its WantsDraws/OnEyeDraw and verdict Begin/End) and the two
