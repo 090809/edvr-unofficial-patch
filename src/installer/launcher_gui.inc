@@ -540,6 +540,7 @@ void updateLauncherControls() {
         if (lg.steamFrontier)
             moveContentControl(lg.steamFrontier, dp(innerLeft + 352), dp(optY + 3), dp(innerRight - (innerLeft + 352)), dp(22), TRUE);
         if (lg.vrMode) {
+            ui::styleCombo(lg.vrMode, g.dpi, true);
             const int comboW = dp(212);
             const int comboRight = dp(innerRight);
             const int comboLeft = comboRight - comboW;
@@ -1043,10 +1044,8 @@ void applyNativeControlThemes() {
     const bool dark = ui::theme().dark;
     const wchar_t* cfd = dark ? L"DarkMode_CFD" : nullptr;
     const wchar_t* exp = dark ? L"DarkMode_Explorer" : nullptr;
-    if (g.combo) SetWindowTheme(g.combo, cfd, nullptr);
-    if (g.scopeCombo) SetWindowTheme(g.scopeCombo, cfd, nullptr);
-    if (g.languageCombo) SetWindowTheme(g.languageCombo, cfd, nullptr);
-    if (lg.vrMode) SetWindowTheme(lg.vrMode, cfd, nullptr);
+    for (HWND combo : {g.combo, g.scopeCombo, g.languageCombo, lg.vrMode})
+        ui::refreshComboTheme(combo);
     if (g.search) SetWindowTheme(g.search, cfd, nullptr);
     if (g.report) SetWindowTheme(g.report, exp, nullptr);
     if (g.settingsList) {
@@ -1077,13 +1076,7 @@ void createLauncherControls(HWND window) {
     lg.direct = ui::makeCheckbox(window, L"Start Elite directly (no Frontier launcher)", kIdDirect, false, f.body);
     lg.closeAfter = ui::makeCheckbox(window, L"Close the launcher once Elite has started", kIdCloseAfter, false, f.body);
     lg.steamFrontier = ui::makeCheckbox(window, L"Use Frontier account login", kIdSteamFrontier, false, f.body);
-    lg.vrMode = CreateWindowExW(0, L"COMBOBOX", L"",
-                                WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
-                                    CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                0, 0, 10, 10, window,
-                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdVrMode)), nullptr, nullptr);
-    SendMessageW(lg.vrMode, WM_SETFONT, reinterpret_cast<WPARAM>(f.body), TRUE);
-    if (ui::theme().dark) SetWindowTheme(lg.vrMode, L"DarkMode_CFD", nullptr);
+    lg.vrMode = ui::makeCombo(window, kIdVrMode, g.dpi, true);
     refillVrModeChoices();
     lg.vrRefresh = ui::makeButton(window, L"Refresh", kIdVrRefresh, ui::ButtonStyle::Secondary, f.caption);
     lg.themeToggle = ui::makeButton(window, L"Theme: follow Windows (switch to light)", kIdThemeToggle,
