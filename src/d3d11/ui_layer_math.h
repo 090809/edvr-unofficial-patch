@@ -1192,7 +1192,9 @@ inline const char* uiFamilyWhyName(UiFamilyWhy w) {
 // panel-sized draw is the screen for any vertex shader. The sharp_weapons_test rig proves the implication and scans this list against the rule.
 inline bool uiLayerFamilyHdrVsMayWant(uint64_t vs) {
     return vs == kUiVsPanel || vs == kUiVsLoader || uiVsIsMapOverlay(vs) || vs == kUiVsMapPlane || vs == kUiVsMapLinesA || vs == kUiVsMapLinesB || uiVsIsHoloPanel(vs) || vs == kUiVsFlightHud || vs == kUiVsSprite ||
-           vs == kUiVsOrbitLines || vs == kUiVsSupercruiseBars || vs == kUiVsSpaceDust || vs == kVsNormalSpaceDust || weaponsFireVs(vs) || shieldRefractVs(vs) ||
+           vs == kUiVsOrbitLines || vs == kUiVsSupercruiseBars || vs == kUiVsSpaceDust ||
+           vs == kVsNormalSpaceDust || vs == kVsNormalSpaceDustEdhm ||
+           weaponsFireVs(vs) || shieldRefractVs(vs) ||
            uiHoloGenericHash(vs) || vs == kHoloTargetSphere || uiOnFootHudVs(vs) || vs == kUiVsScopeMark ||
            vs == kUiVsLegacyGlass;   // runtime-gated like the scope mark (UiFamilyFacts.legacyGlass): the byte holds hashes only, the facts decide per draw
 }
@@ -1240,8 +1242,10 @@ inline UiLayerFamily uiLayerFamilyFor(const UiFamilyFacts& f, UiFamilyWhy* why =
               : f.vs == kUiVsSprite    ? UiLayerFamily::kSprite
               : (f.vs == kUiVsOrbitLines && f.ps == kUiPsOrbitLines) ? UiLayerFamily::kOrbitLines
               : (f.vs == kUiVsSupercruiseBars && f.ps == kUiPsSupercruiseBars) ? UiLayerFamily::kSupercruiseBars
-              : (f.vs == kUiVsSpaceDust && f.ps == kUiPsSpaceDust) ? UiLayerFamily::kSpaceDust
-              : (f.vs == kVsNormalSpaceDust && f.ps == kPsNormalSpaceDust) ? UiLayerFamily::kNormalSpaceDust
+              : (f.vs == kUiVsSpaceDust &&
+                 (f.ps == kUiPsSpaceDust || f.ps == kPsSpaceDustEdhm)) ? UiLayerFamily::kSpaceDust
+              : ((f.vs == kVsNormalSpaceDust || f.vs == kVsNormalSpaceDustEdhm) &&
+                 f.ps == kPsNormalSpaceDust) ? UiLayerFamily::kNormalSpaceDust
               : weaponPairIndex(f.vs, f.ps) >= 0 ? UiLayerFamily::kWeaponsFire
               : shieldRefractPair(f.vs, f.ps) ? UiLayerFamily::kShieldRipple
               : (uiHoloGenericHash(f.vs) ||

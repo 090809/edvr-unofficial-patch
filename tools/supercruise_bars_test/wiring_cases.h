@@ -6,7 +6,7 @@
 //   * vscreen.cpp: the family flag is set from the family rule; Prepare (the game's own viewport) comes BEFORE the layer's bracket and only for a
 //     draw the layer decided to take; Begin comes after the bracket (the layer's remapped viewport is what the tent is made for) and before the
 //     game's own issue, for a draw the layer actually bracketed; End follows the issue and comes BEFORE the layer's own restore; the family rule's
-//     gatherer reads the pixel shader for the two line vertex shaders (the pair is the key); the boundary tick and the shutdown are there.
+//     gatherer reads the pixel shader for the line and dust vertex shaders (the pair is the key); the boundary tick and the shutdown are there.
 //   * ui_layer.cpp: the bars' 30 s line follows the orbit lines'.
 //   * object_probe.cpp: the aux vertex capture watches the bars' draw whatever its instance count, with a copy cap that holds the 140 vertices and a
 //     line that names the offset.
@@ -71,7 +71,7 @@ static bool wiredFlatBars(const std::string& t) {
 static bool wiredGatherer(const std::string& t) {
     const size_t fn = t.find("UiLayerFamily uiLayerFamilyOf(State* s, char kind, UINT count, UINT instances) {");
     if (!found(fn)) return false;
-    const size_t read = t.find("if (f.targetKind == 1 && (f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust))", fn);
+    const size_t read = t.find("if (f.targetKind == 1 && (f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust || f.vs == kVsNormalSpaceDustEdhm))", fn);
     const size_t ps = t.find("f.ps = bindingShaderHash(BindSlot::Ps);", fn);
     return found(read) && found(ps) && ps > read && ps - read < 300;
 }
@@ -169,13 +169,15 @@ static void wiringCases() {
           "control: a strip End after the layer's own End trips the pin");
     check(!wiredFlatBars(replaced(flatRuntime, "uiBars = flatUiLayerDecidedBars(); uiBarsVertices = count;", "")), "control: a decision that never remembers the bars trips the pin");
 
-    check(wiredGatherer(vscreen), "vscreen.cpp: the family rule's gatherer reads the pixel shader for the two line vertex shaders (the pair is the key)");
-    check(!wiredGatherer(replaced(vscreen, "f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust", "f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust")),
-          "control: a gatherer that never reads the bars' pixel shader trips the pin");
-    check(!wiredGatherer(replaced(vscreen, "f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust", "f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kVsNormalSpaceDust")),
-          "control: ...nor the space dust's");
-    check(!wiredGatherer(replaced(vscreen, "f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust", "f.vs == kHoloTargetSphere || f.vs == kUiVsOrbitLines || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust")),
-          "control: ...nor the normal-space dust's (2026-11-03: without its pixel shader the pair never names the family and the dust stays in the scene)");
+    check(wiredGatherer(vscreen), "vscreen.cpp: the family rule's gatherer reads the pixel shader for the line and dust vertex shaders");
+    check(!wiredGatherer(replaced(vscreen, " || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust", " || f.vs == kUiVsSpaceDust")),
+          "control: a gatherer without the bars' pixel shader trips the pin");
+    check(!wiredGatherer(replaced(vscreen, " || f.vs == kUiVsSpaceDust || f.vs == kVsNormalSpaceDust", " || f.vs == kVsNormalSpaceDust")),
+          "control: a gatherer without the supercruise dust's pixel shader trips the pin");
+    check(!wiredGatherer(replaced(vscreen, " || f.vs == kVsNormalSpaceDust || f.vs == kVsNormalSpaceDustEdhm", " || f.vs == kVsNormalSpaceDustEdhm")),
+          "control: a gatherer without the stock normal-space dust's pixel shader trips the pin");
+    check(!wiredGatherer(replaced(vscreen, " || f.vs == kVsNormalSpaceDustEdhm))", "))")),
+          "control: a gatherer without the EDHM normal-space dust's pixel shader trips the pin");
     check(wiredBoundary(vscreen), "vscreen.cpp: the boundary tick follows the layer's, and the shutdown follows the layer's");
     check(!wiredBoundary(without(vscreen, "tkSupercruiseBars.run([&] { supercruiseBarsFrameBoundary(g_state->ownerCtx); });")), "control: no boundary tick trips the pin");
     check(!wiredBoundary(without(vscreen, "    supercruiseBarsShutdown();\n")), "control: no shutdown trips the pin");

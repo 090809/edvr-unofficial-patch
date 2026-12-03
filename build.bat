@@ -4825,7 +4825,7 @@ exit /b 0
 echo [edup] === supercruise_census_test.exe ===
 REM The supercruise draws in the HDR layer on the real census and the real dump (docs\ui-layer-2026-09-23.md, "2026-10-07"), pure C++ on
 REM src\d3d11\ui_layer_math.h: frame 1 of the 2026-10-07 05:48:01 census (tools\supercruise_census_test\fixtures\census_054801_f1.txt, 244 draw rows)
-REM turned into the facts the DLL gathers -- the space dust's rows named and redirected, one-token mutants refused (the flat route's pixel shader, blend MIN,
+REM turned into the facts the DLL gathers -- the stock and EDHM dust pairs redirect, one-token mutants are refused (an unrelated pixel shader, blend MIN,
 REM an 8-bit target, a depth state the layer cannot reproduce, a late tonemap) -- a differential over every row against the rule on main (exactly the six
 REM supercruise rows change) and against the orbit lines and bars alone (only the two dust rows), the layer's depth-stencil seed rules replayed over the
 REM frame (the seeds a frame needs before and after, printed), and the dust pixels of the dump (all 2043 on sky, about 1% within one render pixel of an

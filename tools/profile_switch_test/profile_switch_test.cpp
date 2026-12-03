@@ -479,17 +479,17 @@ int runMain(const std::wstring& dllArg) {
         expected.push_back("vr -> flat");
     }
 
-    // The log: the switch lines in order, the menu's flat configure once per flip to flat, and no freeze line. The lines may trail the
-    // frames by the flusher's interval, so the wait is for the last expected line.
+    // The last switch can reach disk before its menu configure line. Wait for both before checking the exact counts and order.
     const std::wstring logs = mainRoot + L"\\logs";
+    constexpr char kFlatConfigureLine[] = "menu: flat graphics panel configured";
+    size_t flips = 0;
+    for (const std::string& t : expected) flips += t == "vr -> flat";
     std::string text;
     waitFor([&] {
         text = readLogs(logs);
-        return switchTokens(text).size() >= expected.size();
+        return switchTokens(text).size() >= expected.size() && countOf(text, kFlatConfigureLine) >= flips;
     }, 20000);
     const std::vector<std::string> got = switchTokens(text);
-    size_t flips = 0;
-    for (const std::string& t : expected) flips += t == "vr -> flat";
     std::string diff;
     if (got != expected) {
         size_t at = 0;
@@ -499,7 +499,7 @@ int runMain(const std::wstring& dllArg) {
     }
     report(got == expected, "the log's switch lines are the expected sequence, in order (" + std::to_string(got.size()) + " lines, want " +
                                 std::to_string(expected.size()) + diff + ")");
-    const size_t configured = countOf(text, "menu: flat graphics panel configured");
+    const size_t configured = countOf(text, kFlatConfigureLine);
     report(configured == flips, "the menu's flat configure line once per flip to flat (" + std::to_string(configured) + ", want " +
                                     std::to_string(flips) + ")");
     report(countOf(text, "monitor: FREEZE") == 0, "no monitor: FREEZE line in the log");
