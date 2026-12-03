@@ -1865,6 +1865,13 @@ static void sampleNormalSpaceDustAppearance() {
     g_normalSpaceDustOffsetCopy = cfg.getFloat("fix.normal_space_dust_offset_copy", 0.0f);
 }
 
+}  // namespace
+
+float vScreenNormalSpaceDustGain() { return g_normalSpaceDustGain; }
+float vScreenNormalSpaceDustOffsetCopy() { return g_normalSpaceDustOffsetCopy; }
+
+namespace {
+
 // The gate's sample, at the two places it is taken: the gate is open while any term holds it, and the set that holds it is logged when it changes
 // (draw_gate_holders.h). The first sample logs too.
 void drawGateSample(State* s) {

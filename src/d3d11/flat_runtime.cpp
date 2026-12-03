@@ -8,6 +8,7 @@
 #include "flat_dof_blur.h"    // the depth-of-field blur's average
 #include "flat_dof_blur_math.h"
 #include "ui_layer.h"          // UiGlowStar: the first level's star input
+#include "vscreen.h"           // vScreenNormalSpaceDustGain/OffsetCopy: frame-cached dust appearance
 #include "flat_sdk_bench_probe.h"
 #include "flat_capture_policy.h"
 #include "flat_runtime_model.h"
@@ -9016,9 +9017,8 @@ void FlatRuntimeDrawScope::endActualDraw() {
     if(lightPayloadToken&&ctx)captureLightReturned(state(),lightPayloadToken);
     // Normal-space dust appearance (live [fix] keys), same as vscreen.cpp observedDraw: gain adds additive copies, offset copy adds one small viewport-offset copy.
     if(uiTaken && flatUiLayerDecidedNormalDust() && weaponDrawKind == 'N' && ctx) {
-        Config& cfg = Config::get();
-        const float gain = cfg.getFloat("fix.normal_space_dust_gain", 1.0f);
-        const float offsetCopy = cfg.getFloat("fix.normal_space_dust_offset_copy", 0.0f);
+        const float gain = vScreenNormalSpaceDustGain();
+        const float offsetCopy = vScreenNormalSpaceDustOffsetCopy();
         const int extra = gain > 1.0f ? static_cast<int>(std::lround(gain)) - 1 : 0;
         if (extra > 0 || offsetCopy > 0.0f) {
             const uint32_t actualStart=(weaponDrawKind=='D'||weaponDrawKind=='N')?
