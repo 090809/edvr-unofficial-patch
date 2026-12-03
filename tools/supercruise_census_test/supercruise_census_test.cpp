@@ -471,11 +471,19 @@ int main(int argc, char** argv) {
                   "a dust row on the lit HDR target is named the space dust and is kRedirect (it tests depth, writes stencil)");
             check(verdictOf(census, *r, 2, Tweak{}, true).family == UiLayerFamily::kSpaceDust && verdictOf(census, *r, 2, Tweak{}, true).decision == UiLayerDecision::kRedirect,
                   "...and so does the production rule, run on the same row");
-            Tweak flatPs;
-            flatPs.overridePs = true;
-            flatPs.ps = 0xCB7AF179DF4E6A60ull;
-            const Verdict a = verdictOf(census, *r, 2, flatPs, true);
-            check(a.family == UiLayerFamily::kNone && a.decision == UiLayerDecision::kNotUi, "mutant: the flat route's pixel shader (CB7AF179) for the same vertex shader is not the family: not UI");
+            Tweak patchedPs;
+            patchedPs.overridePs = true;
+            patchedPs.ps = kPsSpaceDustEdhm;
+            const Verdict patched = verdictOf(census, *r, 2, patchedPs, true);
+            check(patched.family == UiLayerFamily::kSpaceDust && patched.decision == UiLayerDecision::kRedirect &&
+                      patched.effect.depthTest && !patched.effect.depthWrite && patched.effect.stencilWrite,
+                  "the stock census draw with the EDHM dust pixel shader keeps the same layer decision, depth test and stencil write");
+            Tweak foreignPs;
+            foreignPs.overridePs = true;
+            foreignPs.ps = kUiPsOrbitLines;
+            const Verdict a = verdictOf(census, *r, 2, foreignPs, true);
+            check(a.family == UiLayerFamily::kNone && a.decision == UiLayerDecision::kNotUi,
+                  "mutant: an unrelated pixel shader with the space dust vertex shader is not UI");
             Tweak minBlend;
             minBlend.blendOp = 4;   // D3D11_BLEND_OP_MIN
             check(verdictOf(census, *r, 2, minBlend, true).decision == UiLayerDecision::kBlendRefused, "mutant: the blend operation MIN is kBlendRefused");
