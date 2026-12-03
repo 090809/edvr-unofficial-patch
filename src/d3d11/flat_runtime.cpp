@@ -8,7 +8,7 @@
 #include "flat_dof_blur.h"    // the depth-of-field blur's average
 #include "flat_dof_blur_math.h"
 #include "ui_layer.h"          // UiGlowStar: the first level's star input
-#include "vscreen.h"           // vScreenNormalSpaceDustGain/OffsetCopy: frame-cached dust appearance
+#include "vscreen.h"           // vScreenReissueNormalSpaceDust: counted dust replay
 #include "flat_sdk_bench_probe.h"
 #include "flat_capture_policy.h"
 #include "flat_runtime_model.h"
@@ -7890,7 +7890,12 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
                                                            s.plannedResolve.outputWidth, s.plannedResolve.outputHeight).name
                                         : "no-plan";
             };
-            if (ask == FlatUiLayerAsk::kDecided) { uiTake = true; uiVs = k.vs; uiPs = k.ps; uiBars = flatUiLayerDecidedBars(); uiBarsVertices = count; if (trailDraw) flatUiTrailNoteBranch(s.prefix.frame, FlatUiTrailBranch::kHudAsk); }
+            if (ask == FlatUiLayerAsk::kDecided) {
+                uiTake = true; uiVs = k.vs; uiPs = k.ps;
+                uiBars = flatUiLayerDecidedBars(); uiBarsVertices = count;
+                uiNormalDust = flatUiLayerDecidedNormalDust();
+                if (trailDraw) flatUiTrailNoteBranch(s.prefix.frame, FlatUiTrailBranch::kHudAsk);
+            }
             else if (ask == FlatUiLayerAsk::kRefused) { if (trailDraw) flatUiTrailNoteBranch(s.prefix.frame, FlatUiTrailBranch::kHudAsk); }   // a HUD draw left in H: never also a tone candidate
             // The game's tone pass by its known pair, whatever its vertex count (the 11:32 flight's HDR route read a copy of
             // H, which the structural rule below never matched): the next frame's proof, and this frame's admission.
@@ -9011,37 +9016,13 @@ void FlatRuntimeDrawScope::beginActualDraw(ID3D11Buffer* indirectArgs,UINT indir
         weaponDrawKind,weaponDrawCount,actualStart,actualBase,weaponDrawInstances,
         weaponDrawStartInstance,indirectArgs,indirectOffset);
 }
-void FlatRuntimeDrawScope::endActualDraw() {
+void FlatRuntimeDrawScope::endActualDraw(bool visibleOriginalIssued) {
     flatcpu::Scope callbacks(flatcpu::kIssueCallbacks,ctx!=nullptr);
     if(forwardIssue.kind!=forward_light::Issue::None&&!forwardCertEpoch&&ctx)forwardReturn(state(),forwardIssue);
     if(lightPayloadToken&&ctx)captureLightReturned(state(),lightPayloadToken);
-    // Normal-space dust appearance (live [fix] keys), same as vscreen.cpp observedDraw: gain adds additive copies, offset copy adds one small viewport-offset copy.
-    if(uiTaken && flatUiLayerDecidedNormalDust() && weaponDrawKind == 'N' && ctx) {
-        const float gain = vScreenNormalSpaceDustGain();
-        const float offsetCopy = vScreenNormalSpaceDustOffsetCopy();
-        const int extra = gain > 1.0f ? static_cast<int>(std::lround(gain)) - 1 : 0;
-        if (extra > 0 || offsetCopy > 0.0f) {
-            const uint32_t actualStart=(weaponDrawKind=='D'||weaponDrawKind=='N')?
-                static_cast<uint32_t>(weaponDrawBase):weaponDrawStart;
-            FlatComputeInternalScope internal;
-            for (int i = 0; i < extra; ++i)
-                ctx->DrawInstanced(weaponDrawCount, weaponDrawInstances, static_cast<UINT>(actualStart), weaponDrawStartInstance);
-            if (offsetCopy > 0.0f) {
-                UINT vpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-                D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-                ctx->RSGetViewports(&vpCount, vps);
-                D3D11_VIEWPORT shifted[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-                for (UINT i = 0; i < vpCount; ++i) {
-                    shifted[i] = vps[i];
-                    shifted[i].TopLeftX += offsetCopy * 2.0f;
-                    shifted[i].TopLeftY += offsetCopy;
-                }
-                ctx->RSSetViewports(vpCount, shifted);
-                ctx->DrawInstanced(weaponDrawCount, weaponDrawInstances, static_cast<UINT>(actualStart), weaponDrawStartInstance);
-                ctx->RSSetViewports(vpCount, vps);
-            }
-        }
-    }
+    if (ctx && visibleOriginalIssued && uiTaken && uiNormalDust && weaponDrawKind == 'N')
+        vScreenReissueNormalSpaceDust(ctx, weaponDrawCount, weaponDrawInstances,
+                                    static_cast<uint32_t>(weaponDrawBase), weaponDrawStartInstance);
     // The game's state back from the layer first, before anything else here reads the context.
     // The bars' strip shader, constants and rasterizer state first (the game's geometry stage back), then the layer's own restore.
     if(uiBarsBound&&ctx){flatUiLayerBarsEnd(ctx);uiBarsBound=false;}

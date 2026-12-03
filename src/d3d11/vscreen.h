@@ -124,9 +124,9 @@ uint32_t vScreenEyeDrawsThisFrame();
 // VR's temporal anti-aliasing reads off, as the draw path last took it from the config (the AA-off fast path,
 // draw_fast_path.h). For the draw hook CPU line only.
 bool vScreenAaOffForDraws();
-// Normal-space dust appearance, sampled once per frame/config tick (not per draw).
-float vScreenNormalSpaceDustGain();
-float vScreenNormalSpaceDustOffsetCopy();
+// Re-issue an already forwarded normal-space dust draw while its HDR layer is bound.
+void vScreenReissueNormalSpaceDust(ID3D11DeviceContext* ctx, uint32_t count, uint32_t instances,
+                                uint32_t startVertex, uint32_t startInstance);
 // The may-want byte's counters since the start (draw_mask_line.h), for the perf window line.
 DrawMaskCounts vScreenDrawMaskCounts();
 
