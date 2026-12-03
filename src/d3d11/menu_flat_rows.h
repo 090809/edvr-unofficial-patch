@@ -143,6 +143,14 @@ inline bool hudAntiAliasingRowDim(bool uiQualityOn, bool antiAliasingOn) {
     return !uiQualityOn || !antiAliasingOn;
 }
 
+// The dust controls only affect normal-space dust taken into the HDR UI layer.
+inline const char* normalSpaceDustDisabledHint(bool dustOn, bool uiQualityOn, bool antiAliasingOn) {
+    if (!dustOn) return "Turn on Normal-space dust to use this.";
+    if (!uiQualityOn) return "Turn on UI quality to use this.";
+    if (!antiAliasingOn) return "Turn on anti-aliasing to use this.";
+    return nullptr;
+}
+
 // The XeSS Frame Generation rows (2026-11-12). Frames are generated only under XeSS-SR, so under any other mode neither row means anything. The performance
 // page omits them until Anti-aliasing is XeSS-SR, and omits the frames row until Frame generation is on (aaDependentRowHidden). Flat only. The dim below is
 // what a row that is still on the page would do; menu.cpp asks it and nothing else.

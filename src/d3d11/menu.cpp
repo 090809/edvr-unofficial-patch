@@ -567,6 +567,28 @@ const std::string& shownValue(const char* section, const char* key) {
     return none;
 }
 
+bool isDustAppearanceRow(const MenuRowDef& d) {
+    return strcmp(d.section, "fix") == 0 &&
+           (strcmp(d.key, "normal_space_dust_gain") == 0 || strcmp(d.key, "normal_space_dust_offset_copy") == 0);
+}
+
+const char* dustAppearanceDisabledHint() {
+    // Follow the menu's pending values so the row reacts in the same frame as a settings edit.
+    const bool flat = runtimeFlatProfile();
+    const bool dustOn = flat || shownValue("fix", "normal_space_dust") != "off";
+    const bool qualityOn = uiQualityParse(shownValue("fix", "ui_quality").c_str(), nullptr) > 0.0f;
+    const bool aaOn = temporalModeEnabledFor(shownValue("fix", "temporal_aa"), flat);
+    return normalSpaceDustDisabledHint(dustOn, qualityOn, aaOn);
+}
+
+bool dustAppearanceRowRefused(const MenuRowDef& d) {
+    const char* hint = isDustAppearanceRow(d) ? dustAppearanceDisabledHint() : nullptr;
+    if (!hint) return false;
+    g_s.lastWrite = hint;
+    g_s.contentDirty = true;
+    return true;
+}
+
 bool flatAntiAliasingIsXess() { return _stricmp(shownValue("fix", "temporal_aa").c_str(), "xess") == 0; }
 
 // fix.dittosr_sharpness, fix.dittosr_frame_weight, fix.dittosr_anti_shimmer and fix.dittosr_sharpen. The performance page
@@ -2976,6 +2998,8 @@ void buildContent(MenuContent& c) {
             const bool dlssRow = isDlssPresetRow(d);
             const bool sharpenRow = isSharpenRow(d);
             const bool hudAaRow = isHudAntiAliasingRow(d);
+            const bool dustAppearanceRow = isDustAppearanceRow(d);
+            const char* dustHint = dustAppearanceRow ? dustAppearanceDisabledHint() : nullptr;
             const bool glassDirtRow = isCockpitGlassDirtRow(d);
             const bool windowDistanceRow = isStationWindowDistanceRow(d);
             const bool doorsRow = isRoomsBehindDoorsRow(d);
@@ -2987,7 +3011,7 @@ void buildContent(MenuContent& c) {
                              (xessFramesRow && xessFgFramesRowDisabled()) ||
                              (xessToggleRow && xessFgToggleRowDisabled()) ||
                              (sharpenRow && sharpenRowDisabled()) ||
-                             (hudAaRow && hudAntiAliasingRowDisabled()) ||
+                             (hudAaRow && hudAntiAliasingRowDisabled()) || dustHint ||
                              (glassDirtRow && cockpitGlassDirtRowDisabled()) ||
                              (doorsRow && stationWindowDistanceRowDisabled()) ||
                              (windowDistanceRow && stationWindowDistanceRowDisabled());
@@ -3069,7 +3093,9 @@ void buildContent(MenuContent& c) {
                       : hi        ? kMenuRowHi
                       : dim       ? kMenuDim
                                   : kMenuRow;
-            if (hi && dim && hudAaRow)
+            if (hi && dustAppearanceRow)
+                snprintf(c.hint, sizeof(c.hint), "%s", dustHint ? dustHint : "Applies to dust drawn into the HDR UI layer.");
+            else if (hi && dim && hudAaRow)
                 snprintf(c.hint, sizeof(c.hint), "%s", hudAntiAliasingHint());
             else if (hi && dim && glassDirtRow)
                 snprintf(c.hint, sizeof(c.hint), "%s", cockpitGlassDirtHint());
@@ -3180,6 +3206,8 @@ void buildContent(MenuContent& c) {
                         }
                         body += "\nPress R again to remove this headset's entry (back to " + fallback + ").";
                     }
+                } else if (dustHint) {
+                    body += std::string("\n") + dustHint;
                 } else if (dim && dittoRow) {
                     body += std::string("\n") + dittoRowHint();
                 } else if (dim) {
@@ -3469,6 +3497,7 @@ void enqueueChange(WriteJob& job, bool held = false) {
 }
 
 void applyChange(int defIndex, const std::string& fileValue, bool held = false) {
+    if (dustAppearanceRowRefused(kMenuRows[defIndex])) return;
     WriteJob job;
     job.def = defIndex;
     job.dotted = dottedOf(kMenuRows[defIndex]);
@@ -4062,6 +4091,7 @@ bool editBufferBad() {
 }
 
 void beginEdit(int entryIndex, int defIndex) {
+    if (dustAppearanceRowRefused(kMenuRows[defIndex])) return;
     State& s = g_s;
     std::string seed = g_rows[defIndex].value;
     // A typed value is a change like a step is: the dimmed Sharpening row takes

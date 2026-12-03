@@ -56,7 +56,7 @@ static bool wiredFlatBars(const std::string& t) {
     const size_t prepare = found(begin) ? t.find("if(uiBars)flatUiLayerBarsPrepare(ctx);", begin) : std::string::npos;
     const size_t layerBegin = found(prepare) ? t.find("uiTaken=flatUiLayerBegin(ctx);", prepare) : std::string::npos;
     const size_t barsBegin = found(layerBegin) ? t.find("if(uiTaken&&uiBars)uiBarsBound=flatUiLayerBarsBegin(ctx,uiBarsVertices);", layerBegin) : std::string::npos;
-    const size_t end = t.find("void FlatRuntimeDrawScope::endActualDraw()");
+    const size_t end = t.find("void FlatRuntimeDrawScope::endActualDraw(", begin);
     const size_t barsEnd = found(end) ? t.find("if(uiBarsBound&&ctx){flatUiLayerBarsEnd(ctx);uiBarsBound=false;}", end) : std::string::npos;
     const size_t layerEnd = found(end) ? t.find("if(uiTaken&&!uiEnded&&ctx){flatUiLayerEnd(ctx);uiEnded=true;}", end) : std::string::npos;
     const size_t dtor = t.find("FlatRuntimeDrawScope::~FlatRuntimeDrawScope()");
@@ -68,6 +68,27 @@ static bool wiredFlatBars(const std::string& t) {
     // the decision is before the issue's Begin; Prepare (the game's viewport) before the layer's Begin, the strip's Begin after it; End before the layer's End in both places
     return decide < begin && prepare < layerBegin && layerBegin < barsBegin && barsEnd < layerEnd && dBarsEnd < dLayerEnd && end < dtor;
 }
+static bool wiredVrNormalDust(const std::string& t) {
+    const size_t fn = t.find("void forwardWithVerdict(");
+    if (!found(fn)) return false;
+    const size_t issue = t.find("const bool originalIssued=observedDraw(", fn);
+    if (!found(issue)) return false;
+    const size_t bind = t.rfind("const bool layered = uiLayer && uiLayerBegin(self);", issue);
+    const size_t replay = t.find("if (layered && originalIssued && normalDustFamily && kind == 'N')\n"
+                                 "        vScreenReissueNormalSpaceDust(self,", issue);
+    const size_t restore = t.find("uiLayerEnd(self);", issue);
+    return found(restore) && found(bind) && found(replay) && fn < bind && bind < issue && replay < restore;
+}
+
+static bool wiredFlatNormalDust(const std::string& t) {
+    const size_t end = t.find("void FlatRuntimeDrawScope::endActualDraw(");
+    if (!found(end)) return false;
+    const size_t replay = t.find("if (ctx && visibleOriginalIssued && uiTaken && uiNormalDust && weaponDrawKind == 'N')\n"
+                                 "        vScreenReissueNormalSpaceDust(ctx,", end);
+    const size_t restore = t.find("flatUiLayerEnd(ctx);", end);
+    return found(replay) && found(restore) && replay < restore;
+}
+
 static bool wiredGatherer(const std::string& t) {
     const size_t fn = t.find("UiLayerFamily uiLayerFamilyOf(State* s, char kind, UINT count, UINT instances) {");
     if (!found(fn)) return false;
@@ -168,6 +189,17 @@ static void wiringCases() {
                                       "    if(uiTaken&&!uiEnded&&ctx){flatUiLayerEnd(ctx);uiEnded=true;}\n    if(uiBarsBound&&ctx){flatUiLayerBarsEnd(ctx);uiBarsBound=false;}\n")),
           "control: a strip End after the layer's own End trips the pin");
     check(!wiredFlatBars(replaced(flatRuntime, "uiBars = flatUiLayerDecidedBars(); uiBarsVertices = count;", "")), "control: a decision that never remembers the bars trips the pin");
+
+    check(wiredVrNormalDust(vscreen), "VR issues dust copies after an issued draw into the bound layer and before restore");
+    check(!wiredVrNormalDust(replaced(vscreen, "layered && originalIssued && normalDustFamily", "originalIssued && normalDustFamily")),
+          "control: VR dust replay must refuse a failed layer bind");
+    check(!wiredVrNormalDust(replaced(vscreen, "layered && originalIssued && normalDustFamily", "layered && normalDustFamily")),
+          "control: VR dust replay must refuse a withheld draw");
+    check(wiredFlatNormalDust(flatRuntime), "flat issues dust copies only after a visible original into the bound layer and before restore");
+    check(!wiredFlatNormalDust(replaced(flatRuntime, "visibleOriginalIssued && uiTaken && uiNormalDust", "uiTaken && uiNormalDust")),
+          "control: flat dust replay must refuse a withheld draw");
+    check(!wiredFlatNormalDust(replaced(flatRuntime, "visibleOriginalIssued && uiTaken && uiNormalDust", "visibleOriginalIssued && uiNormalDust")),
+          "control: flat dust replay must refuse a failed layer bind");
 
     check(wiredGatherer(vscreen), "vscreen.cpp: the family rule's gatherer reads the pixel shader for the line and dust vertex shaders");
     check(!wiredGatherer(replaced(vscreen, " || f.vs == kUiVsSupercruiseBars || f.vs == kUiVsSpaceDust", " || f.vs == kUiVsSpaceDust")),
