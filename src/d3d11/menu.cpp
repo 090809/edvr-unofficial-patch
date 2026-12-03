@@ -3759,11 +3759,11 @@ void aimPromptPick(int choice) {
     job.destination = WriteDestination::Pairs;
     job.dotted = w.pair[0].key;
     job.value = w.pair[0].value;
-    for (int i = 0; i < w.count; ++i) {
-        job.pairs.emplace_back(w.pair[i].key, w.pair[i].value);
-        menuNoteOwnChange(w.pair[i].key);
-    }
+    for (int i = 0; i < w.count; ++i) job.pairs.emplace_back(w.pair[i].key, w.pair[i].value);
     s.aimPromptPicked = true;
+    // Either setting can be seen by a reload before the write completion is drained.
+    menuNoteOwnChange(w.pair[0].key);
+    menuNoteOwnChange(w.pair[1].key);
     enqueueWrite(job);
     Log::get().note("%s", choice == aimprompt::kLookToAim ? aimprompt::kLogPickedLookToAim : aimprompt::kLogPickedMouse);
     closeMenu("aim choice");
