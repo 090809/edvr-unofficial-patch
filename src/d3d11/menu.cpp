@@ -167,7 +167,7 @@ struct RowState {
     std::string snapshot;  // restart rows: the value at launch
     bool        pending = false;
     bool        auditNoted = false;
-    EditGeneration edits;  // every edit of the row takes a number; a failed write rolls the row back only if its job still holds the latest (menu_edit_hold.h)
+    EditGeneration edits;  // protect the optimistic value until the latest edit's write completes (menu_edit_hold.h)
     // A hotkey row: the Elite bindings the same press also triggers, as the last
     // check found them (hotkey_capture.h). Zero is clear or not yet checked.
     int         clashCount = 0;
@@ -346,6 +346,7 @@ struct State {
     bool     noConsumerNoted = false;
     bool     noPoseNoted = false;
     bool     pollRequest = false;
+    bool     reconcileAfterPoll = false;   // successful saves need a row refresh even if a poll already read the file before completion
 
     // Toasts: queued texts, and the one on screen.
     std::vector<std::string> toastQueue;
@@ -394,8 +395,7 @@ struct State {
     // Restart bookkeeping.
     bool snapshotTaken = false;
     std::string lastWrite;
-    std::string menuWroteDotted;   // the change the menu itself made, so its reload does not toast
-    std::string menuWroteDotted2;  // ...and the second key of a two-key write (F177)
+    std::vector<std::string> menuWroteDotted;  // one-shot suppression of outside-edit toasts
 
     // F177: the aiming choice at start (menu_aim_prompt.h). The two settings it reads are cached at each configure, the rest is the page's own life.
     bool     aimPromptKeyOn = true;        // menu.aim_choice_prompt
@@ -431,6 +431,12 @@ FaultBudget g_budget("menuTick", 6);
 
 std::string dottedOf(const MenuRowDef& d) {
     return std::string(d.section) + "." + d.key;
+}
+
+bool menuRowControlsPages(const MenuRowDef& d) {
+    // The DLSS preset, DittoSR's rows and the XeSS Frame Generation rows come and go with these choices.
+    return strcmp(d.section, "fix") == 0 &&
+        (strcmp(d.key, "temporal_aa") == 0 || strcmp(d.key, "xess_frame_generation") == 0);
 }
 
 std::string rowValue(const MenuRowDef& d) {
@@ -2147,8 +2153,18 @@ void buildPages() {
     s.contentDirty = true;
 }
 
-void refreshRowValues() {
-    for (int i = 0; i < kRowDefCount; ++i) g_rows[i].value = rowValue(kMenuRows[i]);
+bool refreshRowValues() {
+    bool parentsChanged = false;
+    for (int i = 0; i < kRowDefCount; ++i) {
+        RowState& r = g_rows[i];
+        if (r.edits.writePending()) continue;
+        const MenuRowDef& d = kMenuRows[i];
+        const std::string value = rowValue(d);
+        if (r.value == value) continue;
+        r.value = value;
+        if (menuRowControlsPages(d)) parentsChanged = true;
+    }
+    return parentsChanged;
 }
 
 void takeSnapshot() {
@@ -3441,13 +3457,9 @@ void enqueueChange(WriteJob& job, bool held = false) {
                         g_rows[i].value.empty() ? "(default)" : g_rows[i].value.c_str(),
                         conditionalRestartFor(w.section, w.key) ? kRestartReasonConditional : kRestartReasonSetting);
     }
-    s.menuWroteDotted = job.dotted;
     // An F8 pick of the anti-aliasing mode ends an AA comparison that is showing it off (aa_compare.h): the player's choice wins.
     if (job.dotted == "fix.temporal_aa") aaCompareNoteMenuEdit();
-    // The DLSS preset, DittoSR's rows and the XeSS Frame Generation rows come and go with this choice.
-    if (strcmp(d.section, "fix") == 0 &&
-        (strcmp(d.key, "temporal_aa") == 0 || strcmp(d.key, "xess_frame_generation") == 0))
-        buildPages();
+    if (menuRowControlsPages(d)) buildPages();
     s.lastWrite = job.headset.empty() ? "writing " + job.dotted + " = " + job.value
                                       : "writing " + job.headset + " = " + job.toValue;
     s.contentDirty = true;
@@ -3573,19 +3585,29 @@ void drainWrites() {
         if (g_writer.done.empty()) return;
         done.swap(g_writer.done);
     }
+    bool parentsChanged = false;
     for (const WriteDone& w : done) {
         if (w.job.destination == WriteDestination::Pairs) {   // F177: the aiming choice, no row owns it
             aimPromptWriteDone(w);
             continue;
         }
-        completeMenuWrite(w, s, kMenuRows, g_rows, kRowDefCount,
-                          [](const MenuRowDef& d) { return rowValue(d); },
-                          [](const MenuRowDef& d, const std::string& value, const std::string& snapshot) {
-                              return rowPending(d, value, snapshot);
-                          },
-                          [](const char* format, auto... args) { Log::get().note(format, args...); },
-                          Config::get().iniName());
+        const bool rolledBack = completeMenuWrite(w, s, kMenuRows, g_rows, kRowDefCount,
+            [](const MenuRowDef& d) { return rowValue(d); },
+            [](const MenuRowDef& d, const std::string& value, const std::string& snapshot) {
+                return rowPending(d, value, snapshot);
+            },
+            [](const char* format, auto... args) { Log::get().note(format, args...); },
+            Config::get().iniName());
+        if (w.job.destination == WriteDestination::BuiltinRow && w.job.def >= 0 && w.job.def < kRowDefCount) {
+            if (w.ok) {
+                menuNoteOwnChange(w.job.dotted.c_str());
+                s.reconcileAfterPoll = true;
+            } else if (rolledBack && menuRowControlsPages(kMenuRows[w.job.def])) {
+                parentsChanged = true;
+            }
+        }
     }
+    if (parentsChanged) buildPages();
 }
 
 void stepRow(int defIndex, int dir, int mult) {
@@ -3708,10 +3730,11 @@ void aimPromptPick(int choice) {
     job.destination = WriteDestination::Pairs;
     job.dotted = w.pair[0].key;
     job.value = w.pair[0].value;
-    for (int i = 0; i < w.count; ++i) job.pairs.emplace_back(w.pair[i].key, w.pair[i].value);
+    for (int i = 0; i < w.count; ++i) {
+        job.pairs.emplace_back(w.pair[i].key, w.pair[i].value);
+        menuNoteOwnChange(w.pair[i].key);
+    }
     s.aimPromptPicked = true;
-    s.menuWroteDotted = w.pair[0].key;    // the reload that applies the write is the menu's own change, not an outside edit to toast
-    s.menuWroteDotted2 = w.pair[1].key;
     enqueueWrite(job);
     Log::get().note("%s", choice == aimprompt::kLookToAim ? aimprompt::kLogPickedLookToAim : aimprompt::kLogPickedMouse);
     closeMenu("aim choice");
@@ -3722,13 +3745,20 @@ void aimPromptWriteDone(const WriteDone& w) {
     State& s = g_s;
     char line[400];
     if (w.ok) {
+        // A reload can consume the marks before the worker saves the pair.
+        for (const auto& pair : w.job.pairs) menuNoteOwnChange(pair.first.c_str());
         aimprompt::Writes wr;
         wr.count = static_cast<int>(w.job.pairs.size()) == 2 ? 2 : 0;
         for (int i = 0; i < wr.count; ++i) wr.pair[i] = {w.job.pairs[static_cast<size_t>(i)].first.c_str(), w.job.pairs[static_cast<size_t>(i)].second.c_str()};
         aimprompt::formatSaved(line, sizeof(line), wr, Config::get().iniName());
         s.lastWrite = w.job.dotted + " = " + w.job.value;
         s.pollRequest = true;
+        s.reconcileAfterPoll = true;
     } else {
+        for (const auto& pair : w.job.pairs) {
+            auto& keys = s.menuWroteDotted;
+            keys.erase(std::remove(keys.begin(), keys.end(), pair.first), keys.end());
+        }
         aimprompt::formatWriteFailed(line, sizeof(line), w.err.c_str());
         s.lastWrite = "FAILED: " + w.err;
         if (s.toasts) s.toastQueue.push_back("Aiming choice not saved (see the log)");
@@ -4948,9 +4978,9 @@ void openMenu(uint64_t now) {
             keyRepeatPrime(s.aliasKeys[i], rawKeyDown(s.aliasKeys[i].vk));
         }
     }
-    // The flat pages are rebuilt at every open; the VR pages only when the developer switch moved.
-    if (!world || s.developer != s.developerBuilt) buildPages();
-    refreshRowValues();
+    // Rebuild from the refreshed parents. Flat also needs a rebuild each time it opens.
+    const bool parentsChanged = !s.reconcileAfterPoll && refreshRowValues();
+    if (parentsChanged || !world || s.developer != s.developerBuilt) buildPages();
     if (menuProfileHasPage(MenuPageSource::Hotkeys, runtimeFlatProfile())) {
         // Elite's bindings are read for the Hotkeys page's badges when the menu opens (and again
         // when Elite rewrites them: VR only, the flat profile does not read them, see menuAdoptGameBindings), never per frame; nothing from a capture survives a close.
@@ -5141,6 +5171,10 @@ bool aimPromptOnFirstMenuOpen(uint64_t now) {
 void menuProfileSwitch() {
     State& s = g_s;
     if (s.open) closeMenu("profile switch");
+    // Pending row values and toast marks describe the profile being left.
+    for (RowState& row : g_rows) row.edits.discard();
+    s.menuWroteDotted.clear();
+    s.reconcileAfterPoll = false;
     // The outgoing profile's flat notice, queued or on screen, goes with it: Config::switchProfile clears the AA comparison override it described.
     s.flatNotice.clear();
     s.screenNotice.clear();
@@ -5487,7 +5521,8 @@ void menuShowNotice(const char* text) {
 }
 
 void menuNoteOwnChange(const char* dotted) {
-    if (dotted) g_s.menuWroteDotted = dotted;
+    auto& keys = g_s.menuWroteDotted;
+    if (dotted && std::find(keys.begin(), keys.end(), dotted) == keys.end()) keys.emplace_back(dotted);
 }
 
 void menuNoteConfigReloaded() {
@@ -5495,34 +5530,22 @@ void menuNoteConfigReloaded() {
     if (!s.configured) return;
     std::vector<std::string> changed;
     bool parentsChanged = false;
-    bool keepWroteDotted = false;
-    bool keepWroteDotted2 = false;
     for (int i = 0; i < kRowDefCount; ++i) {
         const MenuRowDef& d = kMenuRows[i];
         RowState& r = g_rows[i];
-        const std::string dotted = dottedOf(d);
-        const bool byMenu = (s.menuWroteDotted == dotted) || (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted);
-        // A row with a held edit shows the value of its last step, which the file does not hold yet: the reload of an earlier write must not put it back.
-        if (g_held.pending() && g_held.def() == i) {
-            if (s.menuWroteDotted == dotted) keepWroteDotted = true;
-            if (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted) keepWroteDotted2 = true;
-            continue;
-        }
+        // A reload can race any held, queued or in-flight edit, even on several rows at once.
+        if (r.edits.writePending()) continue;
         const std::string v = rowValue(d);
+        const std::string dotted = dottedOf(d);
         const bool openxrScaleRow = isOpenxrRenderScaleRow(d);
         if (v != r.value) {
-            if (byMenu) {
-                // Our own write is in flight: config on disk hasn't caught up yet. Keep the optimistic value so it doesn't snap back.
-                if (s.menuWroteDotted == dotted) keepWroteDotted = true;
-                if (!s.menuWroteDotted2.empty() && s.menuWroteDotted2 == dotted) keepWroteDotted2 = true;
-                continue;
-            }
             const std::string was = r.value;
             r.value = v;
-            if (strcmp(d.section, "fix") == 0 &&
-                (strcmp(d.key, "temporal_aa") == 0 || strcmp(d.key, "xess_frame_generation") == 0))
-                parentsChanged = true;
-            if (openxrScaleRow) {
+            s.contentDirty = true;
+            if (menuRowControlsPages(d)) parentsChanged = true;
+            const auto& keys = s.menuWroteDotted;
+            const bool byMenu = std::find(keys.begin(), keys.end(), dotted) != keys.end();
+            if (!byMenu && openxrScaleRow) {
                 // The list would toast truncated; say what it means here.
                 // A hand edit that touched only another headset's entry
                 // changes nothing for the worn one, and says so rather
@@ -5537,7 +5560,7 @@ void menuNoteConfigReloaded() {
                     snprintf(text, sizeof(text), "OpenXR res.: list changed (after restart)");
                 }
                 changed.push_back(text);
-            } else {
+            } else if (!byMenu) {
                 changed.push_back(std::string(d.label) + ": " + displayValue(d, v) +
                                  (d.applies == 2 ? " (at next launch)" : ""));
             }
@@ -5569,10 +5592,9 @@ void menuNoteConfigReloaded() {
             }
         }
     }
-    if (!keepWroteDotted) s.menuWroteDotted.clear();
-    if (!keepWroteDotted2) s.menuWroteDotted2.clear();
+    s.menuWroteDotted.clear();
+    s.reconcileAfterPoll = false;
     if (parentsChanged) buildPages();
-    if (!changed.empty()) s.contentDirty = true;
     if (s.toasts && !s.open) {
         for (size_t i = 0; i < changed.size() && i < 3; ++i) s.toastQueue.push_back(changed[i]);
     }
@@ -5654,6 +5676,8 @@ void menuTick(ID3D11Device* dev) {
         // The flat monitor panel's full view needs the slow samplers too; its detailed and compact views read only the cheap per-frame figures, as VR's readout does.
         perfMonitorSetActive((s.open && s.pages[s.page].monitor) || (s.monitorPanelOpen && s.monitorView == MonitorPanelView::Full));
         tickHeldEdit(now);   // a held numeric edit whose burst has ended is written now (menu_edit_hold.h); the worker's results are drained after it
+        // A completed write can have been parsed by an earlier poll while its row was still protected. If the requested poll found nothing new, refresh from that cached Config.
+        if (s.reconcileAfterPoll && !s.pollRequest) menuNoteConfigReloaded();
         // Writes the worker finished since last frame.
         drainWrites();
 
